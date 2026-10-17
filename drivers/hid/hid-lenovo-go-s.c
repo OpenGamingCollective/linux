@@ -540,13 +540,13 @@ static ssize_t gamepad_property_store(struct device *dev,
 		led_mc = lcdev_to_mccdev(led_cdev);
 		drvdata = container_of(led_mc, struct gos_cfg_drvdata, led_mc);
 		hdev = drvdata->hdev;
-	/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 		dev_registered = smp_load_acquire(&drvdata->rgb_registered);
 
 	} else {
 		hdev = to_hid_device(dev);
 		drvdata = hid_get_drvdata(hdev);
-	/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 		dev_registered = smp_load_acquire(&drvdata->gp_registered);
 	}
 
@@ -648,13 +648,13 @@ static ssize_t gamepad_property_show(struct device *dev,
 		led_mc = lcdev_to_mccdev(led_cdev);
 		drvdata = container_of(led_mc, struct gos_cfg_drvdata, led_mc);
 		hdev = drvdata->hdev;
-	/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 		dev_registered = smp_load_acquire(&drvdata->rgb_registered);
 
 	} else {
 		hdev = to_hid_device(dev);
 		drvdata = hid_get_drvdata(hdev);
-	/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 		dev_registered = smp_load_acquire(&drvdata->gp_registered);
 	}
 
@@ -806,7 +806,7 @@ static ssize_t touchpad_property_store(struct device *dev,
 	if (!drvdata)
 		return -ENODEV;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
 	if (!gp_registered)
 		return -ENODEV;
@@ -850,7 +850,7 @@ static ssize_t touchpad_property_show(struct device *dev,
 	if (!drvdata)
 		return -ENODEV;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
 	if (!gp_registered)
 		return -ENODEV;
@@ -915,7 +915,7 @@ static ssize_t test_property_show(struct device *dev,
 	if (!drvdata)
 		return -ENODEV;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
 	if (!gp_registered)
 		return -ENODEV;
@@ -989,7 +989,7 @@ static ssize_t rgb_effect_store(struct device *dev,
 	u8 effect;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1024,7 +1024,7 @@ static ssize_t rgb_effect_show(struct device *dev,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1066,7 +1066,7 @@ static ssize_t rgb_speed_store(struct device *dev,
 	int val = 0;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1104,7 +1104,7 @@ static ssize_t rgb_speed_show(struct device *dev, struct device_attribute *attr,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1135,7 +1135,7 @@ static ssize_t rgb_mode_store(struct device *dev, struct device_attribute *attr,
 	int ret;
 	u8 val;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1165,7 +1165,7 @@ static ssize_t rgb_mode_show(struct device *dev, struct device_attribute *attr,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1207,7 +1207,7 @@ static ssize_t rgb_profile_store(struct device *dev,
 	int ret;
 	u8 val;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1237,7 +1237,7 @@ static ssize_t rgb_profile_show(struct device *dev,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1267,7 +1267,7 @@ static void hid_gos_brightness_set(struct led_classdev *led_cdev,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return;
@@ -1641,6 +1641,7 @@ static void cfg_setup(struct work_struct *work)
 			}
 		}
 	}
+
 	if (gp_registered)
 		kobject_uevent(&drvdata->hdev->dev.kobj, KOBJ_CHANGE);
 	if (rgb_registered)
@@ -1699,7 +1700,7 @@ static void hid_gos_cfg_remove(struct hid_device *hdev)
 	disable_delayed_work_sync(&drvdata->gos_cfg_setup);
 	sysfs_remove_groups(&hdev->dev.kobj, top_level_attr_groups);
 
-	/* Pairs with smp_store_release in cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (rgb_registered)
 		led_classdev_multicolor_unregister(&drvdata->led_mc);
@@ -1720,9 +1721,9 @@ static int hid_gos_cfg_reset_resume(struct hid_device *hdev)
 		return -ENODEV;
 
 	os_mode = drvdata->os_mode;
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!gp_registered || !rgb_registered) {
 		ret = schedule_delayed_work(&drvdata->gos_cfg_setup, msecs_to_jiffies(2));
