@@ -111,6 +111,7 @@ int amdgpu_seq64_map(struct amdgpu_device *adev, struct amdgpu_vm *vm,
 		amdgpu_vm_bo_del(adev, *bo_va);
 		goto err_ctx;
 	}
+	amdgpu_vm_update_ctx_commit(&update_ctx);
 
 err_ctx:
 	amdgpu_vm_update_ctx_fini(&update_ctx);
