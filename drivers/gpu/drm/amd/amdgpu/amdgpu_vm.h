@@ -336,6 +336,39 @@ struct amdgpu_vm_update_funcs {
 		      struct dma_fence **fence);
 };
 
+/**
+ * struct amdgpu_vm_update_ctx
+ *
+ * Encapsulates various state that is carried around during VM updates.
+ */
+struct amdgpu_vm_update_ctx {
+	/**
+	 * @adev: amdgpu device the update is done on
+	 */
+	struct amdgpu_device *adev;
+	/**
+	 * @vm: target VM of the update
+	 */
+	struct amdgpu_vm *vm;
+
+	/**
+	 * @freed: A list of mappings that are freed and pending PT/PD updates during
+	 * this update operation.
+	 */
+	struct list_head freed;
+
+	/**
+	 * @sync: Container for everything to sync to before committing PT/PD updates.
+	 */
+	struct amdgpu_sync sync;
+
+	/**
+	 * @unmap_synced: Whether the sync is strong enough to guarantee a safe unmap,
+	 * i.e. all previous submissions in the VM are waited on.
+	 */
+	bool unmap_synced;
+};
+
 struct amdgpu_vm_fault_info {
 	/* fault address */
 	uint64_t	addr;
@@ -391,7 +424,7 @@ struct amdgpu_vm {
 	 * This list contains amdgpu_bo_va_mapping objects which have been freed
 	 * but not updated in the PTs
 	 */
-	struct list_head	freed;
+	struct list_head	delayed_freed;
 
 	/* contains the page directory */
 	struct amdgpu_vm_bo_base     root;
@@ -516,9 +549,10 @@ void amdgpu_vm_flush(struct amdgpu_ring *ring, struct amdgpu_job *job,
 		     bool *emit_gds_needed);
 int amdgpu_vm_update_pdes(struct amdgpu_device *adev,
 			  struct amdgpu_vm *vm, bool immediate);
-int amdgpu_vm_clear_freed(struct amdgpu_device *adev,
-			  struct amdgpu_vm *vm,
+int amdgpu_vm_clear_freed(struct amdgpu_vm_update_ctx *ctx,
 			  struct dma_fence **fence);
+int amdgpu_vm_delayed_free(struct amdgpu_device *adev, struct amdgpu_vm *vm,
+			   struct dma_fence **fence);
 int amdgpu_vm_handle_moved(struct amdgpu_device *adev,
 			   struct amdgpu_vm *vm,
 			   struct ww_acquire_ctx *ticket);
@@ -535,7 +569,7 @@ int amdgpu_vm_update_range(struct amdgpu_device *adev, struct amdgpu_vm *vm,
 			   uint64_t offset, uint64_t vram_base,
 			   struct ttm_resource *res, dma_addr_t *pages_addr,
 			   struct dma_fence **fence);
-int amdgpu_vm_bo_update(struct amdgpu_device *adev,
+int amdgpu_vm_bo_update(struct amdgpu_vm_update_ctx *ctx,
 			struct amdgpu_bo_va *bo_va,
 			bool clear);
 bool amdgpu_vm_evictable(struct amdgpu_bo *bo);
@@ -551,20 +585,21 @@ struct amdgpu_bo_va *amdgpu_vm_bo_find(struct amdgpu_vm *vm,
 struct amdgpu_bo_va *amdgpu_vm_bo_add(struct amdgpu_device *adev,
 				      struct amdgpu_vm *vm,
 				      struct amdgpu_bo *bo);
-int amdgpu_vm_bo_map(struct amdgpu_device *adev,
+
+int amdgpu_vm_bo_map(struct amdgpu_vm_update_ctx *ctx,
 		     struct amdgpu_bo_va *bo_va,
 		     uint64_t addr, uint64_t offset,
 		     uint64_t size, uint32_t flags);
-int amdgpu_vm_bo_replace_map(struct amdgpu_device *adev,
+int amdgpu_vm_bo_replace_map(struct amdgpu_vm_update_ctx *ctx,
 			     struct amdgpu_bo_va *bo_va,
 			     uint64_t addr, uint64_t offset,
 			     uint64_t size, uint32_t flags);
-int amdgpu_vm_bo_unmap(struct amdgpu_device *adev,
+int amdgpu_vm_bo_unmap(struct amdgpu_vm_update_ctx *ctx,
 		       struct amdgpu_bo_va *bo_va,
 		       uint64_t addr);
-int amdgpu_vm_bo_clear_mappings(struct amdgpu_device *adev,
-				struct amdgpu_vm *vm,
+int amdgpu_vm_bo_clear_mappings(struct amdgpu_vm_update_ctx *ctx,
 				uint64_t saddr, uint64_t size);
+
 struct amdgpu_bo_va_mapping *amdgpu_vm_bo_lookup_mapping(struct amdgpu_vm *vm,
 							 uint64_t addr);
 void amdgpu_vm_bo_trace_cs(struct amdgpu_vm *vm, struct ww_acquire_ctx *ticket);
@@ -623,6 +658,12 @@ void amdgpu_debugfs_vm_bo_info(struct amdgpu_vm *vm, struct seq_file *m);
 int amdgpu_vm_pt_map_tables(struct amdgpu_device *adev, struct amdgpu_vm *vm);
 
 bool amdgpu_vm_is_bo_always_valid(struct amdgpu_vm *vm, struct amdgpu_bo *bo);
+
+void amdgpu_vm_update_ctx_init(struct amdgpu_vm_update_ctx *ctx,
+			       struct amdgpu_device *adev,
+			       struct amdgpu_vm *vm);
+void amdgpu_vm_update_ctx_fini(struct amdgpu_vm_update_ctx *ctx);
+int amdgpu_vm_update_ctx_ensure_unmap_synced(struct amdgpu_vm_update_ctx *ctx);
 
 /**
  * amdgpu_vm_tlb_seq - return tlb flush sequence number
