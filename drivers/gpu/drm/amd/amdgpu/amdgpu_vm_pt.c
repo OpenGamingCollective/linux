@@ -716,14 +716,13 @@ static void amdgpu_vm_pte_update_flags(struct amdgpu_vm_update_params *params,
  * @params: see amdgpu_vm_update_params definition
  * @start: first PTE to handle
  * @end: last PTE to handle
- * @flags: hw mapping flags
  * @frag: resulting fragment size
  * @frag_end: end of this fragment
  *
  * Returns the first possible fragment for the start and end address.
  */
 static void amdgpu_vm_pte_fragment(struct amdgpu_vm_update_params *params,
-				   uint64_t start, uint64_t end, uint64_t flags,
+				   uint64_t start, uint64_t end,
 				   unsigned int *frag, uint64_t *frag_end)
 {
 	/**
@@ -796,8 +795,7 @@ int amdgpu_vm_ptes_update(struct amdgpu_vm_update_params *params,
 	int r;
 
 	/* figure out the initial fragment */
-	amdgpu_vm_pte_fragment(params, frag_start, end, flags, &frag,
-			       &frag_end);
+	amdgpu_vm_pte_fragment(params, frag_start, end, &frag, &frag_end);
 
 	/* walk over the address space and update the PTs */
 	amdgpu_vm_pt_start(adev, params->vm, start, &cursor);
@@ -907,7 +905,7 @@ int amdgpu_vm_ptes_update(struct amdgpu_vm_update_params *params,
 			if (frag_start >= frag_end) {
 				/* figure out the next fragment */
 				amdgpu_vm_pte_fragment(params, frag_start, end,
-						       flags, &frag, &frag_end);
+						       &frag, &frag_end);
 				if (frag < shift)
 					break;
 			}
