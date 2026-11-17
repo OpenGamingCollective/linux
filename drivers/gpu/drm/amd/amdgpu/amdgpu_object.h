@@ -80,6 +80,8 @@ struct amdgpu_bo_va {
 	/* protected by bo being reserved */
 	unsigned			ref_count;
 
+	struct list_head		update_link;
+
 	/* all other members protected by the VM PD being reserved */
 	struct dma_fence	        *last_pt_update;
 
