@@ -785,8 +785,15 @@ bool dcn31_set_backlight_level(struct pipe_ctx *pipe_ctx,
 
 	if (link && link->panel_type == PANEL_TYPE_OLED) {
 		/* For OLED panel with AMD AUX, skip set backlight call */
-		if (backlight_level_params->control_type == BACKLIGHT_CONTROL_VESA_AUX)
-			dmub_cacp_set_backlight(dc, backlight_level_params, panel_cntl->inst);
+		if (backlight_level_params->control_type == BACKLIGHT_CONTROL_VESA_AUX) {
+			if (link->panel_config.cacp.cacp_supported)
+				dmub_cacp_set_backlight(dc, backlight_level_params,
+					panel_cntl->inst);
+			else
+				return dc_link_set_backlight_level_nits(link, true,
+					backlight_level_params->backlight_millinits,
+					backlight_level_params->transition_time_in_ms);
+		}
 	} else if (link && link->panel_type == PANEL_TYPE_MINILED) {
 		/* For MiniLED panel we need to check if CACP or ABM is being used */
 		if (link->panel_config.cacp.cacp_supported)
