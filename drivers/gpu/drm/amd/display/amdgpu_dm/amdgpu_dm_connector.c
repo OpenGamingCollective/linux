@@ -491,6 +491,9 @@ STATIC_IFN_KUNIT void amdgpu_dm_update_cacp_caps(struct amdgpu_dm_connector *aco
 	if (link->panel_type == PANEL_TYPE_LCD)
 		link->panel_config.cacp.cacp_supported = false;
 
+	/* Keep CACP disabled while LCD panels can misreport the OLED capability. */
+	link->panel_config.cacp.cacp_supported = false;
+
 	drm_dbg_kms(aconnector->base.dev, "cacp_supported: %d\n",
 		    link->panel_config.cacp.cacp_supported);
 }
