@@ -56,8 +56,7 @@ static unsigned int abm_feature_support(struct abm *abm, unsigned int panel_inst
 	if (i < edp_num) {
 		if (edp_links[panel_inst]->panel_config.cacp.cacp_supported)
 			ret = ABM_CACP_SUPPORT;
-		else if ((edp_links[panel_inst]->panel_type == PANEL_TYPE_LCD) ||
-				(edp_links[panel_inst]->panel_type == PANEL_TYPE_MINILED))
+		else
 			ret = ABM_LCD_SUPPORT;
 	}
 
@@ -87,15 +86,7 @@ static enum dc_panel_type abm_get_paneltype(struct abm *abm, unsigned int panel_
 
 static void dmub_abm_init_ex(struct abm *abm, uint32_t backlight, uint32_t user_level)
 {
-	unsigned int i = 0;
-	uint8_t panel_mask = 0;
-
 	dmub_abm_init(abm, backlight, user_level);
-	for (i = 0; i < MAX_NUM_EDP; i++)
-		panel_mask |= (0x01 << i);
-
-	if (panel_mask)
-		dmub_cacp_enable_fractional_pwm(abm, panel_mask);
 }
 
 static unsigned int dmub_abm_get_current_backlight_ex(struct abm *abm)
