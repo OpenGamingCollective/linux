@@ -1295,7 +1295,7 @@ static u32 glk_plane_color_ctl(const struct intel_plane_state *plane_state)
 
 	if (plane_state->hw.gamma_lut) {
 		plane_color_ctl &= ~PLANE_COLOR_PLANE_GAMMA_DISABLE;
-		if (drm_color_lut32_size(plane_state->hw.gamma_lut) != 32)
+		if (drm_color_lut32_size(plane_state->hw.gamma_lut) != 33)
 			plane_color_ctl |= PLANE_COLOR_POST_CSC_GAMMA_MULTSEG_ENABLE;
 	}
 

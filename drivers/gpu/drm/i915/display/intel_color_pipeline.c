@@ -13,8 +13,9 @@
 
 #define MAX_COLOR_PIPELINES 1
 #define MAX_COLOROP 5
-#define PLANE_DEGAMMA_SIZE 128
-#define PLANE_GAMMA_SIZE 32
+/* The hardware LUTs end in an entry at 1.0 after 128 and 32 segments */
+#define PLANE_DEGAMMA_SIZE 129
+#define PLANE_GAMMA_SIZE 33
 
 static const struct drm_colorop_funcs intel_colorop_funcs = {
 	.destroy = intel_colorop_destroy,

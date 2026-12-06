@@ -4007,7 +4007,7 @@ xelpd_program_plane_pre_csc_lut(struct intel_dsb *dsb,
 	enum pipe pipe = to_intel_plane(state->plane)->pipe;
 	enum plane_id plane = to_intel_plane(state->plane)->id;
 	const struct drm_color_lut32 *pre_csc_lut = plane_state->hw.degamma_lut->data;
-	int i, lut_size = 128;
+	int i, lut_size = 129;
 	u32 lut_val;
 
 	if (!icl_is_hdr_plane(display, plane))
@@ -4017,7 +4017,7 @@ xelpd_program_plane_pre_csc_lut(struct intel_dsb *dsb,
 			   PLANE_PRE_CSC_GAMC_INDEX_ENH(pipe, plane, 0),
 			   PLANE_PAL_PREC_AUTO_INCREMENT);
 
-	for (i = 0; i < lut_size + 3; i++) {
+	for (i = 0; i < lut_size + 2; i++) {
 		if (pre_csc_lut) {
 			if (i < lut_size)
 				lut_val = drm_color_lut32_extract(pre_csc_lut[i].green, 24);
@@ -4043,13 +4043,13 @@ xelpd_load_hdr_post_csc_lut(struct intel_display *display,
 			    enum plane_id plane,
 			    const struct drm_color_lut32 *post_csc_lut)
 {
-	int i, lut_size = 32;
+	int i, lut_size = 33;
 	u32 lut_val;
 
 	intel_de_write_dsb(display, dsb, PLANE_POST_CSC_GAMC_INDEX_ENH(pipe, plane, 0),
 			   PLANE_PAL_PREC_AUTO_INCREMENT);
 
-	for (i = 0; i < lut_size + 3; i++) {
+	for (i = 0; i < lut_size + 2; i++) {
 		if (post_csc_lut) {
 			if (i < lut_size)
 				lut_val = drm_color_lut32_extract(post_csc_lut[i].green, 24);
@@ -4075,7 +4075,7 @@ xelpd_load_sdr_post_csc_lut(struct intel_display *display,
 			    enum plane_id plane,
 			    const struct drm_color_lut32 *post_csc_lut)
 {
-	int i, lut_size = 32;
+	int i, lut_size = 33;
 	u32 lut_val;
 
 	/*
@@ -4087,7 +4087,7 @@ xelpd_load_sdr_post_csc_lut(struct intel_display *display,
 	intel_de_write_dsb(display, dsb, PLANE_POST_CSC_GAMC_INDEX(pipe, plane, 0),
 			   PLANE_PAL_PREC_AUTO_INCREMENT);
 
-	for (i = 0; i < lut_size + 3; i++) {
+	for (i = 0; i < lut_size + 2; i++) {
 		if (post_csc_lut) {
 			if (i < lut_size)
 				lut_val = drm_color_lut32_extract(post_csc_lut[i].green, 16);
