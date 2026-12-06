@@ -3988,6 +3988,16 @@ xelpd_load_plane_csc_matrix(struct intel_dsb *dsb,
 			   ctm_to_twos_complement(input[11], 0, 12));
 }
 
+/* Plain DSB writes land the pre-CSC LUT one entry early, indexed writes do not. */
+static void xelpd_plane_lut_write(struct intel_display *display, struct intel_dsb *dsb,
+				  intel_reg_t reg, u32 val)
+{
+	if (dsb)
+		intel_dsb_reg_write_indexed(dsb, reg, val);
+	else
+		intel_de_write_fw(display, reg, val);
+}
+
 static void
 xelpd_program_plane_pre_csc_lut(struct intel_dsb *dsb,
 				const struct intel_plane_state *plane_state)
@@ -4019,9 +4029,8 @@ xelpd_program_plane_pre_csc_lut(struct intel_dsb *dsb,
 				lut_val = 1 << 24;
 		}
 
-		intel_de_write_dsb(display, dsb,
-				   PLANE_PRE_CSC_GAMC_DATA_ENH(pipe, plane, 0),
-				   lut_val);
+		xelpd_plane_lut_write(display, dsb,
+				      PLANE_PRE_CSC_GAMC_DATA_ENH(pipe, plane, 0), lut_val);
 	}
 
 	intel_de_write_dsb(display, dsb, PLANE_PRE_CSC_GAMC_INDEX_ENH(pipe, plane, 0), 0);
@@ -4052,9 +4061,8 @@ xelpd_load_hdr_post_csc_lut(struct intel_display *display,
 				lut_val = 1 << 24;
 		}
 
-		intel_de_write_dsb(display, dsb,
-				   PLANE_POST_CSC_GAMC_DATA_ENH(pipe, plane, 0),
-				   lut_val);
+		xelpd_plane_lut_write(display, dsb,
+				      PLANE_POST_CSC_GAMC_DATA_ENH(pipe, plane, 0), lut_val);
 	}
 
 	intel_de_write_dsb(display, dsb, PLANE_POST_CSC_GAMC_INDEX_ENH(pipe, plane, 0), 0);
@@ -4091,9 +4099,8 @@ xelpd_load_sdr_post_csc_lut(struct intel_display *display,
 				lut_val = 1 << 16;
 		}
 
-		intel_de_write_dsb(display, dsb,
-				   PLANE_POST_CSC_GAMC_DATA(pipe, plane, 0),
-				   lut_val);
+		xelpd_plane_lut_write(display, dsb,
+				      PLANE_POST_CSC_GAMC_DATA(pipe, plane, 0), lut_val);
 	}
 
 	intel_de_write_dsb(display, dsb, PLANE_POST_CSC_GAMC_INDEX(pipe, plane, 0), 0);
