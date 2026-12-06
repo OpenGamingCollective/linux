@@ -4585,10 +4585,16 @@ intel_crtc_copy_uapi_to_hw_state_nomodeset(struct intel_atomic_state *state,
 
 	WARN_ON(intel_crtc_is_joiner_secondary(crtc_state));
 
-	drm_property_replace_blob(&crtc_state->hw.degamma_lut,
-				  legacy_color ? crtc_state->uapi.degamma_lut : NULL);
-	drm_property_replace_blob(&crtc_state->hw.gamma_lut,
-				  legacy_color ? crtc_state->uapi.gamma_lut : NULL);
+	if (legacy_color) {
+		drm_property_replace_blob(&crtc_state->hw.degamma_lut,
+					  crtc_state->uapi.degamma_lut);
+		drm_property_replace_blob(&crtc_state->hw.gamma_lut,
+					  crtc_state->uapi.gamma_lut);
+		drm_property_replace_blob(&crtc_state->hw.degamma_colorop, NULL);
+		drm_property_replace_blob(&crtc_state->hw.gamma_colorop, NULL);
+	} else {
+		intel_color_copy_pipeline_luts(state, crtc_state);
+	}
 	drm_property_replace_blob(&crtc_state->hw.ctm,
 				  legacy_color ? crtc_state->uapi.ctm : NULL);
 	drm_property_replace_blob(&crtc_state->hw.lut_3d,
@@ -4636,6 +4642,10 @@ copy_joiner_crtc_state_nomodeset(struct intel_atomic_state *state,
 				  primary_crtc_state->hw.ctm);
 	drm_property_replace_blob(&secondary_crtc_state->hw.lut_3d,
 				  primary_crtc_state->hw.lut_3d);
+	drm_property_replace_blob(&secondary_crtc_state->hw.degamma_colorop,
+				  primary_crtc_state->hw.degamma_colorop);
+	drm_property_replace_blob(&secondary_crtc_state->hw.gamma_colorop,
+				  primary_crtc_state->hw.gamma_colorop);
 	secondary_crtc_state->hw.background_color = primary_crtc_state->hw.background_color;
 
 	secondary_crtc_state->uapi.color_mgmt_changed = primary_crtc_state->uapi.color_mgmt_changed;

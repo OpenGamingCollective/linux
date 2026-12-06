@@ -253,6 +253,10 @@ intel_crtc_duplicate_state(struct drm_crtc *crtc)
 		drm_property_blob_get(crtc_state->hw.gamma_lut);
 	if (crtc_state->hw.lut_3d)
 		drm_property_blob_get(crtc_state->hw.lut_3d);
+	if (crtc_state->hw.degamma_colorop)
+		drm_property_blob_get(crtc_state->hw.degamma_colorop);
+	if (crtc_state->hw.gamma_colorop)
+		drm_property_blob_get(crtc_state->hw.gamma_colorop);
 
 	if (crtc_state->pre_csc_lut)
 		drm_property_blob_get(crtc_state->pre_csc_lut);
@@ -289,6 +293,8 @@ static void intel_crtc_put_color_blobs(struct intel_crtc_state *crtc_state)
 	drm_property_blob_put(crtc_state->hw.gamma_lut);
 	drm_property_blob_put(crtc_state->hw.ctm);
 	drm_property_blob_put(crtc_state->hw.lut_3d);
+	drm_property_blob_put(crtc_state->hw.degamma_colorop);
+	drm_property_blob_put(crtc_state->hw.gamma_colorop);
 
 	drm_property_blob_put(crtc_state->pre_csc_lut);
 	drm_property_blob_put(crtc_state->post_csc_lut);
@@ -297,6 +303,8 @@ static void intel_crtc_put_color_blobs(struct intel_crtc_state *crtc_state)
 	crtc_state->hw.gamma_lut = NULL;
 	crtc_state->hw.ctm = NULL;
 	crtc_state->hw.lut_3d = NULL;
+	crtc_state->hw.degamma_colorop = NULL;
+	crtc_state->hw.gamma_colorop = NULL;
 	crtc_state->pre_csc_lut = NULL;
 	crtc_state->post_csc_lut = NULL;
 }

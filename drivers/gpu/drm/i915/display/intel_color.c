@@ -27,6 +27,7 @@
 #include "i9xx_plane_regs.h"
 #include "intel_color.h"
 #include "intel_color_pipeline.h"
+#include "intel_colorop.h"
 #include "intel_color_regs.h"
 #include "intel_de.h"
 #include "intel_display_types.h"
@@ -190,6 +191,10 @@ static void glk_load_lut_3d(struct intel_dsb *dsb,
 			    struct intel_crtc *crtc,
 			    const struct drm_property_blob *blob);
 static void glk_lut_3d_commit(struct intel_dsb *dsb, struct intel_crtc *crtc, bool enable);
+static struct drm_property_blob *
+intel_color_crtc_colorop_data(struct intel_atomic_state *state,
+			      const struct intel_crtc_state *crtc_state,
+			      enum intel_color_block id);
 
 static void intel_csc_clear(struct intel_csc_matrix *csc)
 {
@@ -1819,6 +1824,77 @@ icl_program_gamma_multi_segment(const struct intel_crtc_state *crtc_state)
 	ivb_load_lut_max(crtc_state, entry);
 }
 
+/*
+ * xe_lpd+ logarithmic gamma: an entry at 0, then 24 segments starting at
+ * 2^-24 .. 2^-1, each doubling in size, with GC_MAX holding the entry at 1.0.
+ */
+static const u8 xelpd_log_gamma_seg_entries[] = {
+	1, 2, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 64, 64, 64, 32, 32, 32, 32, 32,
+};
+
+#define XELPD_LOG_GAMMA_LUT_SIZE 511
+
+/* Input of log gamma entry @i, in units of 2^-24 */
+static u32 xelpd_log_gamma_point(int i)
+{
+	int seg;
+
+	if (i == 0)
+		return 0;
+
+	for (seg = 0, i--; seg < ARRAY_SIZE(xelpd_log_gamma_seg_entries); seg++) {
+		int n = xelpd_log_gamma_seg_entries[seg];
+
+		if (i < n)
+			return BIT(seg) + i * (BIT(seg) / n);
+		i -= n;
+	}
+
+	return BIT(24);
+}
+
+/* GC_MAX takes 1.0 as 0x10000, which the u16 LUT keeps as 0xffff */
+static u32 xelpd_log_gamma_max(u16 v)
+{
+	return v == 0xffff ? 0x10000 : v;
+}
+
+/* Only xe2_lpd+ has the CRTC color pipeline, whose gamma LUT is always logarithmic */
+static bool xelpd_has_log_gamma(const struct intel_crtc_state *crtc_state)
+{
+	return crtc_state->hw.gamma_colorop;
+}
+
+static void xelpd_load_log_gamma(const struct intel_crtc_state *crtc_state)
+{
+	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
+	const struct drm_color_lut *lut = crtc_state->post_csc_lut->data;
+	enum pipe pipe = crtc->pipe;
+	int i;
+
+	ilk_lut_write(crtc_state, PREC_PAL_INDEX(pipe),
+		      PAL_PREC_INDEX_VALUE(0));
+	ilk_lut_write(crtc_state, PREC_PAL_INDEX(pipe),
+		      PAL_PREC_AUTO_INCREMENT |
+		      PAL_PREC_INDEX_VALUE(0));
+
+	for (i = 0; i < XELPD_LOG_GAMMA_LUT_SIZE - 1; i++) {
+		ilk_lut_write_indexed(crtc_state, PREC_PAL_DATA(pipe),
+				      ilk_lut_12p4_ldw(&lut[i]));
+		ilk_lut_write_indexed(crtc_state, PREC_PAL_DATA(pipe),
+				      ilk_lut_12p4_udw(&lut[i]));
+	}
+
+	ilk_lut_write(crtc_state, PREC_PAL_INDEX(pipe),
+		      PAL_PREC_INDEX_VALUE(0));
+
+	ilk_lut_write(crtc_state, PREC_PAL_GC_MAX(pipe, 0), xelpd_log_gamma_max(lut[i].red));
+	ilk_lut_write(crtc_state, PREC_PAL_GC_MAX(pipe, 1), xelpd_log_gamma_max(lut[i].green));
+	ilk_lut_write(crtc_state, PREC_PAL_GC_MAX(pipe, 2), xelpd_log_gamma_max(lut[i].blue));
+	ivb_load_lut_ext_max(crtc_state);
+	glk_load_lut_ext2_max(crtc_state);
+}
+
 static void icl_load_luts(const struct intel_crtc_state *crtc_state)
 {
 	const struct drm_property_blob *pre_csc_lut = crtc_state->pre_csc_lut;
@@ -1832,6 +1908,10 @@ static void icl_load_luts(const struct intel_crtc_state *crtc_state)
 		ilk_load_lut_8(crtc_state, post_csc_lut);
 		break;
 	case GAMMA_MODE_MODE_12BIT_MULTI_SEG:
+		if (xelpd_has_log_gamma(crtc_state)) {
+			xelpd_load_log_gamma(crtc_state);
+			break;
+		}
 		icl_program_gamma_superfine_segment(crtc_state);
 		icl_program_gamma_multi_segment(crtc_state);
 		ivb_load_lut_ext_max(crtc_state);
@@ -2133,8 +2213,17 @@ int intel_color_check(struct intel_atomic_state *state,
 	    old_crtc_state->hw.background_color != new_crtc_state->hw.background_color)
 		new_crtc_state->uapi.color_mgmt_changed = true;
 
-	if (old_crtc_state->hw.lut_3d != new_crtc_state->hw.lut_3d)
+	if (old_crtc_state->hw.lut_3d != new_crtc_state->hw.lut_3d ||
+	    old_crtc_state->hw.degamma_lut != new_crtc_state->hw.degamma_lut ||
+	    old_crtc_state->hw.gamma_lut != new_crtc_state->hw.gamma_lut)
 		new_crtc_state->uapi.color_mgmt_changed = true;
+
+	/* The colorop LUTs could not be converted */
+	if ((intel_color_crtc_colorop_data(state, new_crtc_state, INTEL_CRTC_CB_PRE_CSC_LUT) &&
+	     !new_crtc_state->hw.degamma_lut) ||
+	    (intel_color_crtc_colorop_data(state, new_crtc_state, INTEL_CRTC_CB_POST_CSC_LUT) &&
+	     !new_crtc_state->hw.gamma_lut))
+		return -ENOMEM;
 
 	/* Rewriting the table is not free and may be visible, only do it when needed */
 	new_crtc_state->update_lut_3d = new_crtc_state->hw.lut_3d &&
@@ -2271,6 +2360,9 @@ static int intel_gamma_lut_size(const struct intel_crtc_state *crtc_state)
 
 	if (lut_is_legacy(gamma_lut))
 		return LEGACY_LUT_LENGTH;
+
+	if (xelpd_has_log_gamma(crtc_state))
+		return XELPD_LOG_GAMMA_LUT_SIZE;
 
 	return DISPLAY_INFO(display)->color.gamma_lut_size;
 }
@@ -2954,11 +3046,8 @@ static u32 icl_gamma_mode(const struct intel_crtc_state *crtc_state)
 	if (!crtc_state->hw.gamma_lut ||
 	    lut_is_legacy(crtc_state->hw.gamma_lut))
 		gamma_mode |= GAMMA_MODE_MODE_8BIT;
-	/*
-	 * Enable 10bit gamma for D13
-	 * ToDo: Extend to Logarithmic Gamma once the new UAPI
-	 * is accepted and implemented by a userspace consumer
-	 */
+	else if (xelpd_has_log_gamma(crtc_state))
+		gamma_mode |= GAMMA_MODE_MODE_12BIT_MULTI_SEG;
 	else if (DISPLAY_VER(display) >= 13)
 		gamma_mode |= GAMMA_MODE_MODE_10BIT;
 	else
@@ -3331,7 +3420,7 @@ static bool icl_lut_equal(const struct intel_crtc_state *crtc_state,
 
 	/* hw readout broken except for the super fine segment :( */
 	if ((crtc_state->gamma_mode & GAMMA_MODE_MODE_MASK) ==
-	    GAMMA_MODE_MODE_12BIT_MULTI_SEG)
+	    GAMMA_MODE_MODE_12BIT_MULTI_SEG && DISPLAY_VER(to_intel_display(crtc_state)) < 13)
 		check_size = 9;
 
 	return intel_lut_equal(blob1, blob2, check_size,
@@ -3867,9 +3956,50 @@ icl_read_lut_multi_segment(struct intel_crtc *crtc)
 	return blob;
 }
 
+static struct drm_property_blob *
+xelpd_read_log_gamma(struct intel_crtc *crtc)
+{
+	struct intel_display *display = to_intel_display(crtc);
+	enum pipe pipe = crtc->pipe;
+	struct drm_property_blob *blob;
+	struct drm_color_lut *lut;
+	int i;
+
+	blob = drm_property_create_blob(display->drm,
+					sizeof(lut[0]) * XELPD_LOG_GAMMA_LUT_SIZE,
+					NULL);
+	if (IS_ERR(blob))
+		return NULL;
+
+	lut = blob->data;
+
+	intel_de_write_fw(display, PREC_PAL_INDEX(pipe),
+			  PAL_PREC_INDEX_VALUE(0));
+	intel_de_write_fw(display, PREC_PAL_INDEX(pipe),
+			  PAL_PREC_AUTO_INCREMENT |
+			  PAL_PREC_INDEX_VALUE(0));
+
+	for (i = 0; i < XELPD_LOG_GAMMA_LUT_SIZE - 1; i++) {
+		u32 ldw = intel_de_read_fw(display, PREC_PAL_DATA(pipe));
+		u32 udw = intel_de_read_fw(display, PREC_PAL_DATA(pipe));
+
+		ilk_lut_12p4_pack(&lut[i], ldw, udw);
+	}
+
+	intel_de_write_fw(display, PREC_PAL_INDEX(pipe),
+			  PAL_PREC_INDEX_VALUE(0));
+
+	lut[i].red = min(intel_de_read(display, PREC_PAL_GC_MAX(pipe, 0)), 0xffffu);
+	lut[i].green = min(intel_de_read(display, PREC_PAL_GC_MAX(pipe, 1)), 0xffffu);
+	lut[i].blue = min(intel_de_read(display, PREC_PAL_GC_MAX(pipe, 2)), 0xffffu);
+
+	return blob;
+}
+
 static void icl_read_luts(struct intel_crtc_state *crtc_state)
 {
 	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
+	struct intel_display *display = to_intel_display(crtc);
 
 	if (icl_has_pre_csc_lut(crtc_state))
 		crtc_state->pre_csc_lut = glk_read_degamma_lut(crtc);
@@ -3885,6 +4015,10 @@ static void icl_read_luts(struct intel_crtc_state *crtc_state)
 		crtc_state->post_csc_lut = bdw_read_lut_10(crtc, PAL_PREC_INDEX_VALUE(0));
 		break;
 	case GAMMA_MODE_MODE_12BIT_MULTI_SEG:
+		if (DISPLAY_VER(display) >= 13) {
+			crtc_state->post_csc_lut = xelpd_read_log_gamma(crtc);
+			break;
+		}
 		crtc_state->post_csc_lut = icl_read_lut_multi_segment(crtc);
 		break;
 	default:
@@ -4411,22 +4545,155 @@ int intel_color_add_affected_colorops(struct intel_atomic_state *state)
 	return 0;
 }
 
+static struct drm_property_blob *
+intel_color_crtc_colorop_data(struct intel_atomic_state *state,
+			      const struct intel_crtc_state *crtc_state,
+			      enum intel_color_block id)
+{
+	struct intel_display *display = to_intel_display(state);
+	struct drm_colorop *colorop;
+
+	for (colorop = crtc_state->uapi.color_pipeline; colorop; colorop = colorop->next) {
+		const struct drm_colorop_state *colorop_state;
+
+		if (to_intel_colorop(colorop)->id != id)
+			continue;
+
+		colorop_state = drm_atomic_get_new_colorop_state(&state->base, colorop);
+		if (drm_WARN_ON(display->drm, !colorop_state) || colorop_state->bypass)
+			return NULL;
+
+		return colorop_state->data;
+	}
+
+	return NULL;
+}
+
 struct drm_property_blob *
 intel_color_crtc_lut_3d(struct intel_atomic_state *state,
 			const struct intel_crtc_state *crtc_state)
 {
+	return intel_color_crtc_colorop_data(state, crtc_state, INTEL_CRTC_CB_3DLUT);
+}
+
+static u16 lut32_lerp(u32 a, u32 b, u64 rem, u64 den)
+{
+	return drm_color_lut32_extract(a + div64_s64(((s64)b - a) * (s64)rem, den), 16);
+}
+
+/* Resample a colorop LUT, whose entries sit at i / (size - 1), to @size entries */
+static struct drm_property_blob *
+intel_color_lut32_to_lut(struct intel_display *display,
+			 const struct drm_property_blob *blob, int size)
+{
+	const struct drm_color_lut32 *in = blob->data;
+	int i, in_size = drm_color_lut32_size(blob);
+	struct drm_property_blob *out;
+	struct drm_color_lut *lut;
+
+	out = drm_property_create_blob(display->drm, size * sizeof(*lut), NULL);
+	if (IS_ERR(out))
+		return out;
+
+	lut = out->data;
+	for (i = 0; i < size; i++) {
+		u64 num = (u64)i * (in_size - 1), den = size - 1;
+		u64 idx = div64_u64(num, den), rem = num - idx * den;
+		const struct drm_color_lut32 *a = &in[idx];
+		const struct drm_color_lut32 *b = &in[min_t(u64, idx + 1, in_size - 1)];
+
+		lut[i].red = lut32_lerp(a->red, b->red, rem, den);
+		lut[i].green = lut32_lerp(a->green, b->green, rem, den);
+		lut[i].blue = lut32_lerp(a->blue, b->blue, rem, den);
+		lut[i].reserved = 0;
+	}
+
+	return out;
+}
+
+/* Log gamma entries are u0.16, so scale to 0x10000 rather than 0xffff */
+static u16 xelpd_log_gamma_lerp(u32 a, u32 b, u64 rem)
+{
+	u64 v = a + div64_s64(((s64)b - a) * (s64)rem, BIT(24));
+
+	return min_t(u64, DIV_ROUND_CLOSEST_ULL(v << 16, U32_MAX), 0xffff);
+}
+
+static struct drm_property_blob *
+xelpd_lut32_to_log_gamma(struct intel_display *display,
+			 const struct drm_property_blob *blob)
+{
+	const struct drm_color_lut32 *in = blob->data;
+	int i, in_size = drm_color_lut32_size(blob);
+	struct drm_property_blob *out;
+	struct drm_color_lut *lut;
+
+	out = drm_property_create_blob(display->drm,
+				       XELPD_LOG_GAMMA_LUT_SIZE * sizeof(*lut), NULL);
+	if (IS_ERR(out))
+		return out;
+
+	lut = out->data;
+	for (i = 0; i < XELPD_LOG_GAMMA_LUT_SIZE; i++) {
+		u64 num = (u64)xelpd_log_gamma_point(i) * (in_size - 1);
+		u64 idx = num >> 24, rem = num & (BIT(24) - 1);
+		const struct drm_color_lut32 *a = &in[idx];
+		const struct drm_color_lut32 *b = &in[min_t(u64, idx + 1, in_size - 1)];
+
+		lut[i].red = xelpd_log_gamma_lerp(a->red, b->red, rem);
+		lut[i].green = xelpd_log_gamma_lerp(a->green, b->green, rem);
+		lut[i].blue = xelpd_log_gamma_lerp(a->blue, b->blue, rem);
+		lut[i].reserved = 0;
+	}
+
+	return out;
+}
+
+static void
+intel_color_copy_pipeline_lut(struct intel_display *display,
+			      struct drm_property_blob **hw_lut,
+			      struct drm_property_blob **src,
+			      struct drm_property_blob *data,
+			      int size, bool log_gamma)
+{
+	struct drm_property_blob *lut = NULL;
+
+	/* Converting again would make every commit look like a LUT change */
+	if (data == *src)
+		return;
+
+	if (data) {
+		if (log_gamma)
+			lut = xelpd_lut32_to_log_gamma(display, data);
+		else
+			lut = intel_color_lut32_to_lut(display, data, size);
+		if (IS_ERR(lut)) {
+			lut = NULL;
+			data = NULL;
+		}
+	}
+
+	drm_property_replace_blob(hw_lut, lut);
+	drm_property_blob_put(lut);
+	drm_property_replace_blob(src, data);
+}
+
+/* The pipeline's 1D LUTs drive the pipe degamma and gamma LUTs */
+void intel_color_copy_pipeline_luts(struct intel_atomic_state *state,
+				    struct intel_crtc_state *crtc_state)
+{
 	struct intel_display *display = to_intel_display(state);
-	struct drm_colorop *colorop = crtc_state->uapi.color_pipeline;
-	const struct drm_colorop_state *colorop_state;
 
-	if (!colorop)
-		return NULL;
-
-	colorop_state = drm_atomic_get_new_colorop_state(&state->base, colorop);
-	if (drm_WARN_ON(display->drm, !colorop_state) || colorop_state->bypass)
-		return NULL;
-
-	return colorop_state->data;
+	intel_color_copy_pipeline_lut(display, &crtc_state->hw.degamma_lut,
+				      &crtc_state->hw.degamma_colorop,
+				      intel_color_crtc_colorop_data(state, crtc_state,
+								    INTEL_CRTC_CB_PRE_CSC_LUT),
+				      DISPLAY_INFO(display)->color.degamma_lut_size, false);
+	intel_color_copy_pipeline_lut(display, &crtc_state->hw.gamma_lut,
+				      &crtc_state->hw.gamma_colorop,
+				      intel_color_crtc_colorop_data(state, crtc_state,
+								    INTEL_CRTC_CB_POST_CSC_LUT),
+				      XELPD_LOG_GAMMA_LUT_SIZE, true);
 }
 
 static void

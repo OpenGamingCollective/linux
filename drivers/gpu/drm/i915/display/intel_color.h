@@ -61,6 +61,8 @@ int intel_color_add_affected_colorops(struct intel_atomic_state *state);
 struct drm_property_blob *
 intel_color_crtc_lut_3d(struct intel_atomic_state *state,
 			const struct intel_crtc_state *crtc_state);
+void intel_color_copy_pipeline_luts(struct intel_atomic_state *state,
+				    struct intel_crtc_state *crtc_state);
 u32 intel_color_background_color_drm_to_hw(u64 drm_background_color);
 u64 intel_color_background_color_hw_to_drm(u32 hw_background_color);
 

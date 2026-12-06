@@ -1038,6 +1038,8 @@ struct intel_crtc_state {
 		bool active, enable;
 		/* logical state of LUTs */
 		struct drm_property_blob *degamma_lut, *gamma_lut, *ctm, *lut_3d;
+		/* colorop LUTs that degamma_lut and gamma_lut were converted from */
+		struct drm_property_blob *degamma_colorop, *gamma_colorop;
 		struct drm_display_mode mode, pipe_mode, adjusted_mode;
 		u32 background_color;
 		enum drm_scaling_filter scaling_filter;
