@@ -924,6 +924,8 @@ icl_plane_disable_arm(struct intel_dsb *dsb,
 
 	icl_plane_disable_sel_fetch_arm(dsb, plane, crtc_state);
 
+	intel_color_plane_disable_arm(dsb, plane, crtc_state);
+
 	if (plane_has_normalizer(plane))
 		intel_de_write_dsb(display, dsb,
 				   PLANE_PIXEL_NORMALIZE(plane->pipe, plane->id), 0);

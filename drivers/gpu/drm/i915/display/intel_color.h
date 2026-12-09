@@ -13,6 +13,7 @@ struct intel_crtc_state;
 struct intel_crtc;
 struct intel_display;
 struct intel_dsb;
+struct intel_plane;
 struct intel_plane_state;
 struct drm_property_blob;
 enum pipe;
@@ -49,6 +50,9 @@ void intel_color_plane_program_pipeline(struct intel_dsb *dsb,
 					const struct intel_plane_state *plane_state);
 void intel_color_plane_commit_arm(struct intel_dsb *dsb,
 				  const struct intel_plane_state *plane_state);
+void intel_color_plane_disable_arm(struct intel_dsb *dsb,
+				   struct intel_plane *plane,
+				   const struct intel_crtc_state *crtc_state);
 bool intel_color_crtc_has_3dlut(struct intel_display *display, enum pipe pipe);
 bool intel_color_plane_has_3dlut(struct intel_display *display,
 				 enum pipe pipe, enum plane_id plane_id);
