@@ -28,6 +28,8 @@
 #include <linux/workqueue.h>
 #include <linux/debugfs.h>
 #include <linux/slab.h>
+#include <linux/sysfs.h>
+#include <linux/kstrtox.h>
 #include <linux/input.h>
 #include <linux/input/sparse-keymap.h>
 #include <acpi/video.h>
@@ -76,6 +78,8 @@ MODULE_LICENSE("GPL");
 #define ACER_WMID_GET_GAMING_FAN_SPEED_METHODID 17
 #define ACER_WMID_SET_GAMING_MISC_SETTING_METHODID 22
 #define ACER_WMID_GET_GAMING_MISC_SETTING_METHODID 23
+#define ACER_WMID_GET_BATTERY_HEALTH_CONTROL_STATUS_METHODID 20
+#define ACER_WMID_SET_BATTERY_HEALTH_CONTROL_METHODID 21
 
 #define ACER_GAMING_FAN_BEHAVIOR_CPU BIT(0)
 #define ACER_GAMING_FAN_BEHAVIOR_GPU BIT(3)
@@ -109,6 +113,7 @@ MODULE_LICENSE("GPL");
 #define WMID_GUID2		"95764E09-FB56-4E83-B31A-37761F60994A"
 #define WMID_GUID3		"61EF69EA-865C-4BC3-A502-A0DEBA0CB531"
 #define WMID_GUID4		"7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56"
+#define WMID_GUID5		"79772EC5-04B1-4BFD-843C-61E7F77B6CC9"
 
 /*
  * Acer ACPI event GUIDs
@@ -2762,6 +2767,196 @@ static u32 get_wmid_devices(void)
 	return devices;
 }
 
+/*
+ * Battery health control (battery limiter and calibration), WMID GUID5.
+ *
+ * The two functions share one WMI interface: a status query returns a
+ * function list plus one status byte per function, and a set takes a
+ * function mask and its new state. The battery number is 1-based in the
+ * firmware interface. The limiter is the firmware's 80% cap; calibration is
+ * the full charge/discharge cycle.
+ */
+enum acer_battery_health_function {
+	ACER_BATTERY_HEALTH_LIMITER	= 0x01,
+	ACER_BATTERY_HEALTH_CALIBRATION	= 0x02,
+};
+
+struct acer_battery_health_query {
+	u8 battery_no;
+	u8 function_query;
+	u8 reserved[2];
+} __packed;
+
+struct acer_battery_health_status {
+	u8 function_list;
+	u8 ret[2];
+	u8 function_status[5];
+} __packed;
+
+struct acer_battery_health_set {
+	u8 battery_no;
+	u8 function_mask;
+	u8 function_status;
+	u8 reserved[5];
+} __packed;
+
+struct acer_battery_health_set_status {
+	u8 ret;
+	u8 reserved[3];
+} __packed;
+
+static int acer_battery_health_query(u8 function, bool *enabled)
+{
+	struct acer_battery_health_query input = {
+		.battery_no = 1,
+		.function_query = 1,
+	};
+	struct acpi_buffer in = { sizeof(input), &input };
+	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
+	struct acer_battery_health_status status;
+	union acpi_object *obj;
+	acpi_status acpi;
+	int ret = 0;
+
+	if (!wmi_has_guid(WMID_GUID5))
+		return -ENODEV;
+
+	acpi = wmi_evaluate_method(WMID_GUID5, 0,
+				   ACER_WMID_GET_BATTERY_HEALTH_CONTROL_STATUS_METHODID,
+				   &in, &out);
+	if (ACPI_FAILURE(acpi))
+		return -EIO;
+
+	obj = out.pointer;
+	if (!obj || obj->type != ACPI_TYPE_BUFFER ||
+	    obj->buffer.length != sizeof(status)) {
+		ret = -ENODATA;
+		goto out;
+	}
+
+	memcpy(&status, obj->buffer.pointer, sizeof(status));
+	switch (function) {
+	case ACER_BATTERY_HEALTH_LIMITER:
+		*enabled = status.function_status[0] != 0;
+		break;
+	case ACER_BATTERY_HEALTH_CALIBRATION:
+		*enabled = status.function_status[1] != 0;
+		break;
+	default:
+		ret = -EINVAL;
+		break;
+	}
+
+out:
+	kfree(out.pointer);
+	return ret;
+}
+
+static int acer_battery_health_set(u8 function, bool enabled)
+{
+	struct acer_battery_health_set input = {
+		.battery_no = 1,
+		.function_mask = function,
+		.function_status = enabled,
+	};
+	struct acpi_buffer in = { sizeof(input), &input };
+	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
+	struct acer_battery_health_set_status status;
+	union acpi_object *obj;
+	acpi_status acpi;
+	int ret = 0;
+
+	if (!wmi_has_guid(WMID_GUID5))
+		return -ENODEV;
+
+	acpi = wmi_evaluate_method(WMID_GUID5, 0,
+				   ACER_WMID_SET_BATTERY_HEALTH_CONTROL_METHODID,
+				   &in, &out);
+	if (ACPI_FAILURE(acpi))
+		return -EIO;
+
+	obj = out.pointer;
+	if (!obj || obj->type != ACPI_TYPE_BUFFER ||
+	    obj->buffer.length != sizeof(status)) {
+		ret = -ENODATA;
+		goto out;
+	}
+
+	memcpy(&status, obj->buffer.pointer, sizeof(status));
+	if (status.ret)
+		ret = -EIO;
+
+out:
+	kfree(out.pointer);
+	return ret;
+}
+
+static ssize_t battery_limiter_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	bool enabled;
+	int ret = acer_battery_health_query(ACER_BATTERY_HEALTH_LIMITER, &enabled);
+
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%d\n", enabled);
+}
+
+static ssize_t battery_limiter_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	bool enabled;
+	int ret = kstrtobool(buf, &enabled);
+
+	if (ret)
+		return ret;
+
+	ret = acer_battery_health_set(ACER_BATTERY_HEALTH_LIMITER, enabled);
+	return ret ? ret : count;
+}
+
+static DEVICE_ATTR_RW(battery_limiter);
+
+static ssize_t battery_calibration_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
+{
+	bool enabled;
+	int ret = acer_battery_health_query(ACER_BATTERY_HEALTH_CALIBRATION, &enabled);
+
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%d\n", enabled);
+}
+
+static ssize_t battery_calibration_store(struct device *dev,
+					 struct device_attribute *attr,
+					 const char *buf, size_t count)
+{
+	bool enabled;
+	int ret = kstrtobool(buf, &enabled);
+
+	if (ret)
+		return ret;
+
+	ret = acer_battery_health_set(ACER_BATTERY_HEALTH_CALIBRATION, enabled);
+	return ret ? ret : count;
+}
+
+static DEVICE_ATTR_RW(battery_calibration);
+
+static struct attribute *acer_battery_health_attrs[] = {
+	&dev_attr_battery_limiter.attr,
+	&dev_attr_battery_calibration.attr,
+	NULL,
+};
+
+static const struct attribute_group acer_battery_health_group = {
+	.attrs = acer_battery_health_attrs,
+};
+
 static int acer_wmi_hwmon_init(void);
 
 /*
@@ -2799,8 +2994,15 @@ static int acer_platform_probe(struct platform_device *device)
 			goto error_hwmon;
 	}
 
+	if (wmi_has_guid(WMID_GUID5)) {
+		err = sysfs_create_group(&device->dev.kobj, &acer_battery_health_group);
+		if (err)
+			goto error_battery_health;
+	}
+
 	return 0;
 
+error_battery_health:
 error_hwmon:
 error_platform_profile:
 	acer_rfkill_exit();
@@ -2816,6 +3018,9 @@ error_mailled:
 
 static void acer_platform_remove(struct platform_device *device)
 {
+	if (wmi_has_guid(WMID_GUID5))
+		sysfs_remove_group(&device->dev.kobj, &acer_battery_health_group);
+
 	if (has_cap(ACER_CAP_MAILLED))
 		acer_led_exit();
 	if (has_cap(ACER_CAP_BRIGHTNESS))
