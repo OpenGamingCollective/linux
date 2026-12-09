@@ -4116,11 +4116,9 @@ static void glk_load_lut_3d(struct intel_dsb *dsb,
 			LUT_3D_SIZE * LUT_3D_SIZE * LUT_3D_SIZE))
 		return;
 
-	if (!dsb && intel_de_read(display, LUT_3D_CTL(pipe)) & LUT_3D_READY) {
-		drm_err(display->drm, "[CRTC:%d:%s] 3D LUT not ready, not loading LUTs\n",
+	if (!dsb && intel_de_read(display, LUT_3D_CTL(pipe)) & LUT_3D_READY)
+		drm_err(display->drm, "[CRTC:%d:%s] 3D LUT not ready, loading LUTs anyway\n",
 			crtc->base.base.id, crtc->base.name);
-		return;
-	}
 
 	/*
 	 * The hardware walks the table with blue as the fastest axis, the
@@ -4146,11 +4144,9 @@ static void glk_lut_3d_commit(struct intel_dsb *dsb, struct intel_crtc *crtc, bo
 	enum pipe pipe = crtc->pipe;
 	u32 val = 0;
 
-	if (!dsb && intel_de_read(display, LUT_3D_CTL(pipe)) & LUT_3D_READY) {
-		drm_err(display->drm, "[CRTC:%d:%s] 3D LUT not ready, not committing change\n",
+	if (!dsb && intel_de_read(display, LUT_3D_CTL(pipe)) & LUT_3D_READY)
+		drm_err(display->drm, "[CRTC:%d:%s] 3D LUT not ready, committing change anyway\n",
 			crtc->base.base.id, crtc->base.name);
-		return;
-	}
 
 	if (enable)
 		val = LUT_3D_ENABLE | LUT_3D_READY | LUT_3D_BIND_PLANE_1;
