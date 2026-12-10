@@ -41,6 +41,7 @@ struct gos_cfg_drvdata {
 	bool orphan_ack_pending;
 	struct mutex cfg_mutex; /*ensure single synchronous output report*/
 	int cmd_status;
+	int setup_attempts;
 
 	/* Gamepad Variables */
 	u8 gp_auto_sleep_time;
@@ -463,6 +464,7 @@ static int mcu_property_out(struct hid_device *hdev, u8 command, u8 index,
 	unsigned char *dmabuf __free(kfree) = NULL;
 	u8 header[] = { command, index };
 	size_t header_size = ARRAY_SIZE(header);
+	long t_remaining;
 	int timeout, ret;
 
 	if (!drvdata)
@@ -506,12 +508,14 @@ static int mcu_property_out(struct hid_device *hdev, u8 command, u8 index,
 
 	/* PL_TEST commands can take longer because they go out to another device */
 	timeout = (command == GET_PL_TEST) ? 200 : 5;
-	ret = wait_for_completion_interruptible_timeout(&drvdata->send_cmd_complete,
-							msecs_to_jiffies(timeout));
-	ret = ret > 0 ? drvdata->cmd_status : ret ?: -EBUSY;
-
-	if (ret)
+	t_remaining = wait_for_completion_interruptible_timeout(&drvdata->send_cmd_complete,
+								msecs_to_jiffies(timeout));
+	if (t_remaining <= 0) {
+		/* A reply to this command may still be in flight. */
 		drvdata->orphan_ack_pending = true;
+	}
+
+	ret = t_remaining > 0 ? drvdata->cmd_status : t_remaining ?: -EBUSY;
 
 	return ret;
 }
@@ -536,13 +540,13 @@ static ssize_t gamepad_property_store(struct device *dev,
 		led_mc = lcdev_to_mccdev(led_cdev);
 		drvdata = container_of(led_mc, struct gos_cfg_drvdata, led_mc);
 		hdev = drvdata->hdev;
-	/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 		dev_registered = smp_load_acquire(&drvdata->rgb_registered);
 
 	} else {
 		hdev = to_hid_device(dev);
 		drvdata = hid_get_drvdata(hdev);
-	/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 		dev_registered = smp_load_acquire(&drvdata->gp_registered);
 	}
 
@@ -644,13 +648,13 @@ static ssize_t gamepad_property_show(struct device *dev,
 		led_mc = lcdev_to_mccdev(led_cdev);
 		drvdata = container_of(led_mc, struct gos_cfg_drvdata, led_mc);
 		hdev = drvdata->hdev;
-	/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 		dev_registered = smp_load_acquire(&drvdata->rgb_registered);
 
 	} else {
 		hdev = to_hid_device(dev);
 		drvdata = hid_get_drvdata(hdev);
-	/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 		dev_registered = smp_load_acquire(&drvdata->gp_registered);
 	}
 
@@ -802,7 +806,7 @@ static ssize_t touchpad_property_store(struct device *dev,
 	if (!drvdata)
 		return -ENODEV;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
 	if (!gp_registered)
 		return -ENODEV;
@@ -846,7 +850,7 @@ static ssize_t touchpad_property_show(struct device *dev,
 	if (!drvdata)
 		return -ENODEV;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
 	if (!gp_registered)
 		return -ENODEV;
@@ -911,7 +915,7 @@ static ssize_t test_property_show(struct device *dev,
 	if (!drvdata)
 		return -ENODEV;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
 	if (!gp_registered)
 		return -ENODEV;
@@ -985,7 +989,7 @@ static ssize_t rgb_effect_store(struct device *dev,
 	u8 effect;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1020,7 +1024,7 @@ static ssize_t rgb_effect_show(struct device *dev,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1062,7 +1066,7 @@ static ssize_t rgb_speed_store(struct device *dev,
 	int val = 0;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1100,7 +1104,7 @@ static ssize_t rgb_speed_show(struct device *dev, struct device_attribute *attr,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1131,7 +1135,7 @@ static ssize_t rgb_mode_store(struct device *dev, struct device_attribute *attr,
 	int ret;
 	u8 val;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1161,7 +1165,7 @@ static ssize_t rgb_mode_show(struct device *dev, struct device_attribute *attr,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1203,7 +1207,7 @@ static ssize_t rgb_profile_store(struct device *dev,
 	int ret;
 	u8 val;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1233,7 +1237,7 @@ static ssize_t rgb_profile_show(struct device *dev,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return -ENODEV;
@@ -1263,7 +1267,7 @@ static void hid_gos_brightness_set(struct led_classdev *led_cdev,
 	bool rgb_registered;
 	int ret;
 
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!rgb_registered)
 		return;
@@ -1517,101 +1521,127 @@ static struct mc_subled gos_rgb_subled_info[] = {
 	},
 };
 
-static void cfg_setup(struct work_struct *work)
+static int cfg_query_device(struct gos_cfg_drvdata *drvdata)
 {
-	struct delayed_work *dwork = container_of(work, struct delayed_work, work);
-	struct gos_cfg_drvdata *drvdata = container_of(dwork, struct gos_cfg_drvdata,
-						       gos_cfg_setup);
-	bool gp_registered, rgb_registered;
 	int ret;
-
-	if (!drvdata)
-		return;
 
 	/* MCU */
 	ret = mcu_property_out(drvdata->hdev, GET_MCU_ID, FEATURE_NONE, NULL, 0);
 	if (ret) {
-		dev_err(&drvdata->hdev->dev, "Failed to retrieve MCU ID: %i\n",
-			ret);
-		return;
+		dev_err(&drvdata->hdev->dev, "Failed to retrieve MCU ID: %i\n", ret);
+		return ret;
 	}
 
 	ret = mcu_property_out(drvdata->hdev, GET_VERSION, FEATURE_NONE, NULL, 0);
 	if (ret) {
 		dev_err(&drvdata->hdev->dev, "Failed to retrieve MCU Version: %i\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_TP_MFR, NULL, 0);
 	if (ret) {
 		dev_err(&drvdata->hdev->dev,
 			"Failed to retrieve Touchpad Manufacturer: %i\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_TP_VER, NULL, 0);
 	if (ret) {
 		dev_err(&drvdata->hdev->dev,
 			"Failed to retrieve Touchpad Firmware Version: %i\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_IMU_MFR, NULL, 0);
 	if (ret) {
 		dev_err(&drvdata->hdev->dev,
 			"Failed to retrieve IMU Manufacturer: %i\n", ret);
+		return ret;
+	}
+
+	return mcu_property_out(drvdata->hdev, GET_GAMEPAD_CFG, FEATURE_OS_MODE,
+				 NULL, 0);
+}
+
+static void cfg_setup(struct work_struct *work)
+{
+	struct delayed_work *dwork = container_of(work, struct delayed_work, work);
+	struct gos_cfg_drvdata *drvdata = container_of(dwork, struct gos_cfg_drvdata,
+						       gos_cfg_setup);
+	bool gp_registered = false;
+	bool rgb_registered = false;
+	int ret;
+
+	if (!drvdata)
+		return;
+
+	ret = cfg_query_device(drvdata);
+	if (ret) {
+		/* The MCU may not be ready yet. Retry a bounded number of
+		 * times before giving up.
+		 */
+		drvdata->setup_attempts++;
+		if (drvdata->setup_attempts >= 5) {
+			dev_err(&drvdata->hdev->dev,
+				"Giving up on device setup after %d attempts\n",
+				drvdata->setup_attempts);
+			return;
+		}
+
+		schedule_delayed_work(&drvdata->gos_cfg_setup, msecs_to_jiffies(50));
 		return;
 	}
 
-	ret = mcu_property_out(drvdata->hdev, GET_GAMEPAD_CFG, FEATURE_OS_MODE,
-			       NULL, 0);
-	if (ret) {
-		dev_err(&drvdata->hdev->dev,
-			"Failed to retrieve OS Mode: %i\n", ret);
-		return;
+	drvdata->setup_attempts = 0;
+
+	if (!drvdata->gp_registered) {
+		/* Pairs with smp_load_acquire in attribute show/store */
+		smp_store_release(&drvdata->gp_registered, true);
+		gp_registered = true;
+
+		ret = sysfs_create_groups(&drvdata->hdev->dev.kobj, top_level_attr_groups);
+		if (ret) {
+			dev_err(&drvdata->hdev->dev,
+				"Failed to create gamepad configuration attributes: %i\n",
+				ret);
+
+			/* Pairs with smp_load_acquire in attribute show/store */
+			smp_store_release(&drvdata->gp_registered, false);
+			gp_registered = false;
+		}
 	}
 
-/* Pairs with smp_store_release from below */
-	gp_registered = smp_load_acquire(&drvdata->gp_registered);
-	if (gp_registered)
-		goto try_rgb;
+	if (!drvdata->rgb_registered) {
+		/* Pairs with smp_load_acquire in attribute show/store */
+		smp_store_release(&drvdata->rgb_registered, true);
+		rgb_registered = true;
 
-	ret = sysfs_create_groups(&drvdata->hdev->dev.kobj, top_level_attr_groups);
-	if (ret) {
-		dev_err(&drvdata->hdev->dev,
-			"Failed to create gamepad configuration attributes: %i\n", ret);
-		goto try_rgb;
+		ret = led_classdev_multicolor_register(&drvdata->hdev->dev,
+						       &drvdata->led_mc);
+		if (ret) {
+			dev_err(&drvdata->hdev->dev, "Failed to create RGB device: %i\n",
+				ret);
+
+			/* Pairs with smp_load_acquire in attribute show/store */
+			smp_store_release(&drvdata->rgb_registered, false);
+			rgb_registered = false;
+		} else {
+			ret = devm_device_add_group(drvdata->led_mc.led_cdev.dev,
+						    &rgb_attr_group);
+			if (ret) {
+				dev_err(&drvdata->hdev->dev,
+					"Failed to create RGB configuration attributes: %i\n",
+					ret);
+
+				led_classdev_multicolor_unregister(&drvdata->led_mc);
+
+				/* Pairs with smp_load_acquire in attribute show/store */
+				smp_store_release(&drvdata->rgb_registered, false);
+				rgb_registered = false;
+			}
+		}
 	}
 
-/* Pairs with smp_load_acquire in attribute show/store functions */
-	smp_store_release(&drvdata->gp_registered, true);
-	gp_registered = true;
-
-try_rgb:
-/* Pairs with smp_store_release from below */
-	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
-	if (rgb_registered)
-		goto update_kobjects;
-
-	ret = devm_led_classdev_multicolor_register(&drvdata->hdev->dev, &drvdata->led_mc);
-	if (ret) {
-		dev_err(&drvdata->hdev->dev,
-			"Failed to create RGB device: %i\n", ret);
-		goto update_kobjects;
-	}
-
-	ret = devm_device_add_group(drvdata->led_mc.led_cdev.dev, &rgb_attr_group);
-	if (ret) {
-		dev_err(&drvdata->hdev->dev,
-			"Failed to create RGB configuration attributes: %i\n", ret);
-		goto update_kobjects;
-	}
-
-/* Pairs with smp_load_acquire in attribute show/store functions */
-	smp_store_release(&drvdata->rgb_registered, true);
-	rgb_registered = true;
-
-update_kobjects:
 	if (gp_registered)
 		kobject_uevent(&drvdata->hdev->dev.kobj, KOBJ_CHANGE);
 	if (rgb_registered)
@@ -1662,12 +1692,19 @@ static int hid_gos_cfg_probe(struct hid_device *hdev,
 static void hid_gos_cfg_remove(struct hid_device *hdev)
 {
 	struct gos_cfg_drvdata *drvdata = hid_get_drvdata(hdev);
+	bool rgb_registered;
 
 	if (!drvdata)
 		return;
 
 	disable_delayed_work_sync(&drvdata->gos_cfg_setup);
 	sysfs_remove_groups(&hdev->dev.kobj, top_level_attr_groups);
+
+	/* Pairs with smp_store_release from cfg_setup */
+	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
+	if (rgb_registered)
+		led_classdev_multicolor_unregister(&drvdata->led_mc);
+
 	hid_hw_close(hdev);
 	hid_hw_stop(hdev);
 	hid_set_drvdata(hdev, NULL);
@@ -1684,9 +1721,9 @@ static int hid_gos_cfg_reset_resume(struct hid_device *hdev)
 		return -ENODEV;
 
 	os_mode = drvdata->os_mode;
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
-/* Pairs with smp_store_release from gos_cfg_setup */
+	/* Pairs with smp_store_release from cfg_setup */
 	rgb_registered = smp_load_acquire(&drvdata->rgb_registered);
 	if (!gp_registered || !rgb_registered) {
 		ret = schedule_delayed_work(&drvdata->gos_cfg_setup, msecs_to_jiffies(2));
@@ -1749,8 +1786,11 @@ static int hid_gos_probe(struct hid_device *hdev,
 	}
 
 	ret = hid_gos_cfg_probe(hdev, id);
-	if (ret)
+	if (ret) {
 		dev_err_probe(&hdev->dev, ret, "Failed to start configuration interface");
+		hid_hw_close(hdev);
+		hid_hw_stop(hdev);
+	}
 
 	dev_dbg(&hdev->dev, "Started interface %x as Go S configuration interface\n", ep);
 	return ret;
@@ -1793,7 +1833,7 @@ static int hid_gos_cfg_suspend(struct hid_device *hdev)
 	if (!drvdata)
 		return -ENODEV;
 
-	disable_delayed_work_sync(&drvdata->gos_cfg_setup);
+	cancel_delayed_work_sync(&drvdata->gos_cfg_setup);
 
 	return 0;
 }
