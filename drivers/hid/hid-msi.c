@@ -346,11 +346,11 @@ struct claw_drvdata {
 	spinlock_t cmd_lock; /* Lock for cmd data read/write */
 	u8 waiting_cmd;
 	int cmd_status;
+	bool suspended;
 	u16 bcd_device;
 	bool resync; /* Re-read MCU state, set on resume after a device reset */
 	u8 resync_attempts;
 	u8 ep;
-	bool suspended; /* Guarded by rom_mutex and cfg_mutex */
 
 	/* Gamepad Variables */
 	enum claw_mkeys_function_index mkeys_function;
@@ -643,7 +643,7 @@ static int __claw_hw_output_report(struct hid_device *hdev, u8 index, u8 *data,
 								msecs_to_jiffies(timeout));
 
 		dev_dbg(&hdev->dev, "Remaining timeout: %u\n", ret);
-		ret = ret > 0 ? drvdata->cmd_status : ret ?: -EBUSY;
+		ret = ret > 0 ? drvdata->cmd_status : ret ?: -ETIMEDOUT;
 		if (ret)
 			goto err;
 	}
@@ -897,6 +897,8 @@ static ssize_t commit_store(struct device *dev, struct device_attribute *attr,
 	flush_delayed_work(&drvdata->rgb_queue);
 
 	guard(mutex)(&drvdata->rom_mutex);
+	if (drvdata->suspended)
+		return -EBUSY;
 
 	ret = claw_hw_output_report(hdev, CLAW_COMMAND_TYPE_SYNC_TO_ROM, NULL, 0, 0);
 	if (ret)
@@ -1910,6 +1912,10 @@ static void cfg_resume_fn(struct work_struct *work)
 	struct claw_drvdata *drvdata = container_of(dwork, struct claw_drvdata, cfg_resume);
 	bool gp_registered, rgb_registered, resync;
 
+	scoped_guard(mutex, &drvdata->rom_mutex)
+		scoped_guard(mutex, &drvdata->cfg_mutex)
+			drvdata->suspended = false;
+
 	/* Pairs with smp_store_release from claw_resume in process context */
 	resync = smp_load_acquire(&drvdata->resync);
 
@@ -2112,26 +2118,18 @@ hw_stop:
 static int claw_resume(struct hid_device *hdev, bool resync)
 {
 	struct claw_drvdata *drvdata = hid_get_drvdata(hdev);
-	bool rgb_dirty;
 
 	if (!drvdata)
 		return -ENODEV;
 
-	guard(mutex)(&drvdata->rom_mutex);
-	guard(mutex)(&drvdata->cfg_mutex);
-	drvdata->suspended = false;
-	rgb_dirty = drvdata->rgb_dirty;
-	drvdata->rgb_dirty = false;
 	if (resync) {
 		drvdata->resync_attempts = 0;
 		/* Pairs with smp_load_acquire from cfg_resume_fn in system_percpu_wq context */
 		smp_store_release(&drvdata->resync, true);
 	}
 
-	/* MCU can take up to 500ms to be ready after resume */
+	/* Give the MCU time to come back, cfg_resume_fn clears the gate */
 	schedule_delayed_work(&drvdata->cfg_resume, msecs_to_jiffies(500));
-	if (rgb_dirty)
-		schedule_delayed_work(&drvdata->rgb_queue, msecs_to_jiffies(500));
 	return 0;
 }
 
@@ -2170,17 +2168,22 @@ static int claw_suspend(struct hid_device *hdev)
 	if (!drvdata)
 		return -ENODEV;
 
+	/* Close the gate before the cancels. claw_write_rgb_state() holds
+	 * rom_mutex, so the locks must be dropped before the cancels.
+	 */
+	{
+		guard(mutex)(&drvdata->rom_mutex);
+		guard(mutex)(&drvdata->cfg_mutex);
+		drvdata->suspended = true;
+	}
+
 	cancel_delayed_work_sync(&drvdata->cfg_resume);
 	cancel_delayed_work_sync(&drvdata->cfg_setup);
 	cancel_delayed_work_sync(&drvdata->rgb_queue);
 
 	guard(mutex)(&drvdata->rom_mutex);
 	guard(mutex)(&drvdata->cfg_mutex);
-	drvdata->suspended = true;
 
-	/* Drain a pending orphan ACK so the port does not enter U3 with a flash
-	 * commit outstanding.
-	 */
 	scoped_guard(spinlock_irqsave, &drvdata->cmd_lock)
 		orphaned = drvdata->orphan_ack_pending;
 
