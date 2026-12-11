@@ -2801,8 +2801,8 @@ struct acer_battery_health_set {
 } __packed;
 
 struct acer_battery_health_set_status {
-	u8 ret;
-	u8 reserved[3];
+	__le16 ret;
+	__le16 reserved;
 } __packed;
 
 static int acer_battery_health_query(u8 function, bool *enabled)
@@ -2835,6 +2835,11 @@ static int acer_battery_health_query(u8 function, bool *enabled)
 	}
 
 	memcpy(&status, obj->buffer.pointer, sizeof(status));
+	if (!(status.function_list & function)) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+
 	switch (function) {
 	case ACER_BATTERY_HEALTH_LIMITER:
 		*enabled = status.function_status[0] != 0;
@@ -2883,7 +2888,7 @@ static int acer_battery_health_set(u8 function, bool enabled)
 	}
 
 	memcpy(&status, obj->buffer.pointer, sizeof(status));
-	if (status.ret)
+	if (le16_to_cpu(status.ret))
 		ret = -EIO;
 
 out:
@@ -2947,6 +2952,23 @@ static ssize_t battery_calibration_store(struct device *dev,
 
 static DEVICE_ATTR_RW(battery_calibration);
 
+static u8 acer_battery_health_supported;
+
+static umode_t acer_battery_health_is_visible(struct kobject *kobj,
+					      struct attribute *attr, int n)
+{
+	u8 function;
+
+	if (attr == &dev_attr_battery_limiter.attr)
+		function = ACER_BATTERY_HEALTH_LIMITER;
+	else if (attr == &dev_attr_battery_calibration.attr)
+		function = ACER_BATTERY_HEALTH_CALIBRATION;
+	else
+		return 0;
+
+	return acer_battery_health_supported & function ? attr->mode : 0;
+}
+
 static struct attribute *acer_battery_health_attrs[] = {
 	&dev_attr_battery_limiter.attr,
 	&dev_attr_battery_calibration.attr,
@@ -2955,6 +2977,7 @@ static struct attribute *acer_battery_health_attrs[] = {
 
 static const struct attribute_group acer_battery_health_group = {
 	.attrs = acer_battery_health_attrs,
+	.is_visible = acer_battery_health_is_visible,
 };
 
 static int acer_wmi_hwmon_init(void);
@@ -2995,9 +3018,25 @@ static int acer_platform_probe(struct platform_device *device)
 	}
 
 	if (wmi_has_guid(WMID_GUID5)) {
-		err = sysfs_create_group(&device->dev.kobj, &acer_battery_health_group);
-		if (err)
-			goto error_battery_health;
+		bool enabled;
+		u8 functions = 0;
+
+		if (!acer_battery_health_query(ACER_BATTERY_HEALTH_LIMITER,
+					       &enabled))
+			functions |= ACER_BATTERY_HEALTH_LIMITER;
+		if (!acer_battery_health_query(ACER_BATTERY_HEALTH_CALIBRATION,
+					       &enabled))
+			functions |= ACER_BATTERY_HEALTH_CALIBRATION;
+
+		if (functions) {
+			acer_battery_health_supported = functions;
+			err = sysfs_create_group(&device->dev.kobj,
+						 &acer_battery_health_group);
+			if (err) {
+				acer_battery_health_supported = 0;
+				goto error_battery_health;
+			}
+		}
 	}
 
 	return 0;
@@ -3018,8 +3057,9 @@ error_mailled:
 
 static void acer_platform_remove(struct platform_device *device)
 {
-	if (wmi_has_guid(WMID_GUID5))
+	if (acer_battery_health_supported)
 		sysfs_remove_group(&device->dev.kobj, &acer_battery_health_group);
+	acer_battery_health_supported = 0;
 
 	if (has_cap(ACER_CAP_MAILLED))
 		acer_led_exit();
