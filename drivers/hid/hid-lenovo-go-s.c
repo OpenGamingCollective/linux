@@ -32,6 +32,7 @@
 
 #define GO_S_CFG_INTF_IN	0x84
 #define GO_S_PACKET_SIZE	64
+#define GO_S_MAX_SETUP_RETRIES	5
 
 struct gos_cfg_drvdata {
 	/* MCU General Variables */
@@ -41,6 +42,7 @@ struct gos_cfg_drvdata {
 	bool orphan_ack_pending;
 	struct mutex cfg_mutex; /*ensure single synchronous output report*/
 	int cmd_status;
+	int setup_attempts;
 
 	/* Gamepad Variables */
 	u8 gp_auto_sleep_time;
@@ -1515,6 +1517,56 @@ static struct mc_subled gos_rgb_subled_info[] = {
 	},
 };
 
+static int cfg_query_device(struct gos_cfg_drvdata *drvdata)
+{
+	int ret;
+
+	/* MCU */
+	ret = mcu_property_out(drvdata->hdev, GET_MCU_ID, FEATURE_NONE, NULL, 0);
+	if (ret) {
+		dev_err(&drvdata->hdev->dev, "Failed to retrieve MCU ID: %i\n",
+			ret);
+		return ret;
+	}
+
+	ret = mcu_property_out(drvdata->hdev, GET_VERSION, FEATURE_NONE, NULL, 0);
+	if (ret) {
+		dev_err(&drvdata->hdev->dev, "Failed to retrieve MCU Version: %i\n", ret);
+		return ret;
+	}
+
+	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_TP_MFR, NULL, 0);
+	if (ret) {
+		dev_err(&drvdata->hdev->dev,
+			"Failed to retrieve Touchpad Manufacturer: %i\n", ret);
+		return ret;
+	}
+
+	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_TP_VER, NULL, 0);
+	if (ret) {
+		dev_err(&drvdata->hdev->dev,
+			"Failed to retrieve Touchpad Firmware Version: %i\n", ret);
+		return ret;
+	}
+
+	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_IMU_MFR, NULL, 0);
+	if (ret) {
+		dev_err(&drvdata->hdev->dev,
+			"Failed to retrieve IMU Manufacturer: %i\n", ret);
+		return ret;
+	}
+
+	ret = mcu_property_out(drvdata->hdev, GET_GAMEPAD_CFG, FEATURE_OS_MODE,
+			       NULL, 0);
+	if (ret) {
+		dev_err(&drvdata->hdev->dev,
+			"Failed to retrieve OS Mode: %i\n", ret);
+		return ret;
+	}
+
+	return 0;
+}
+
 static void cfg_setup(struct work_struct *work)
 {
 	struct delayed_work *dwork = container_of(work, struct delayed_work, work);
@@ -1526,48 +1578,22 @@ static void cfg_setup(struct work_struct *work)
 	if (!drvdata)
 		return;
 
-	/* MCU */
-	ret = mcu_property_out(drvdata->hdev, GET_MCU_ID, FEATURE_NONE, NULL, 0);
+	ret = cfg_query_device(drvdata);
 	if (ret) {
-		dev_err(&drvdata->hdev->dev, "Failed to retrieve MCU ID: %i\n",
-			ret);
+		/* The MCU may answer late right after enumeration. */
+		drvdata->setup_attempts++;
+		if (drvdata->setup_attempts < GO_S_MAX_SETUP_RETRIES) {
+			schedule_delayed_work(&drvdata->gos_cfg_setup,
+					      msecs_to_jiffies(75 * drvdata->setup_attempts));
+			return;
+		}
+
+		dev_err(&drvdata->hdev->dev, "Giving up on device setup after %d attempts\n",
+			drvdata->setup_attempts);
 		return;
 	}
 
-	ret = mcu_property_out(drvdata->hdev, GET_VERSION, FEATURE_NONE, NULL, 0);
-	if (ret) {
-		dev_err(&drvdata->hdev->dev, "Failed to retrieve MCU Version: %i\n", ret);
-		return;
-	}
-
-	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_TP_MFR, NULL, 0);
-	if (ret) {
-		dev_err(&drvdata->hdev->dev,
-			"Failed to retrieve Touchpad Manufacturer: %i\n", ret);
-		return;
-	}
-
-	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_TP_VER, NULL, 0);
-	if (ret) {
-		dev_err(&drvdata->hdev->dev,
-			"Failed to retrieve Touchpad Firmware Version: %i\n", ret);
-		return;
-	}
-
-	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_IMU_MFR, NULL, 0);
-	if (ret) {
-		dev_err(&drvdata->hdev->dev,
-			"Failed to retrieve IMU Manufacturer: %i\n", ret);
-		return;
-	}
-
-	ret = mcu_property_out(drvdata->hdev, GET_GAMEPAD_CFG, FEATURE_OS_MODE,
-			       NULL, 0);
-	if (ret) {
-		dev_err(&drvdata->hdev->dev,
-			"Failed to retrieve OS Mode: %i\n", ret);
-		return;
-	}
+	drvdata->setup_attempts = 0;
 
 /* Pairs with smp_store_release from below */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
