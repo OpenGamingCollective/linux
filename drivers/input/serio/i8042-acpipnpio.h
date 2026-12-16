@@ -85,6 +85,7 @@ static inline void i8042_write_command(int val)
 #define SERIO_QUIRK_DRITEK		BIT(13)
 #define SERIO_QUIRK_NOPNP		BIT(14)
 #define SERIO_QUIRK_FORCENORESTORE	BIT(15)
+#define SERIO_QUIRK_GRACE_POLL		BIT(16)
 
 /* Quirk table for different mainboards. Options similar or identical to i8042
  * module parameters.
@@ -142,6 +143,21 @@ static const struct dmi_system_id i8042_dmi_quirk_table[] __initconst = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "ZenBook UX325"),
 		},
 		.driver_data = (void *)(SERIO_QUIRK_PROBE_DEFER | SERIO_QUIRK_RESET_NEVER)
+	},
+	{
+		/*
+		 * ASUS ExpertBook B3405CVA. Its EC raises IRQ1 a few
+		 * microseconds before placing the keyboard byte in the i8042
+		 * output buffer, which wedges the keyboard when the driver
+		 * reads the status register only once. Must be placed before
+		 * the vendor-wide ASUS entry below, which matches this
+		 * machine as well.
+		 */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC."),
+			DMI_MATCH(DMI_BOARD_NAME, "B3405"),
+		},
+		.driver_data = (void *)(SERIO_QUIRK_GRACE_POLL)
 	},
 	/*
 	 * On some Asus laptops, just running self tests cause problems.
@@ -1779,6 +1795,8 @@ static void __init i8042_check_quirks(void)
 #endif
 	if (quirks & SERIO_QUIRK_FORCENORESTORE)
 		i8042_forcenorestore = true;
+	if (quirks & SERIO_QUIRK_GRACE_POLL)
+		i8042_grace_poll = true;
 }
 #else
 static inline void i8042_check_quirks(void) {}
