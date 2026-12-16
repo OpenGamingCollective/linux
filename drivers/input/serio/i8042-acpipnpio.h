@@ -157,7 +157,8 @@ static const struct dmi_system_id i8042_dmi_quirk_table[] __initconst = {
 			DMI_MATCH(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC."),
 			DMI_MATCH(DMI_BOARD_NAME, "B3405"),
 		},
-		.driver_data = (void *)(SERIO_QUIRK_GRACE_POLL)
+		.driver_data = (void *)(SERIO_QUIRK_GRACE_POLL |
+					SERIO_QUIRK_RESET_NEVER)
 	},
 	/*
 	 * On some Asus laptops, just running self tests cause problems.

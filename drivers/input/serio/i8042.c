@@ -590,16 +590,18 @@ static bool i8042_handle_data(int irq)
 				while (tries--) {
 					udelay(1);
 					str = i8042_read_status();
-					if (str & I8042_STR_OBF) {
-						i8042_kbd_poll_hits++;
-						i8042_kbd_poll_last_tries =
-							tries0 - tries;
-						if (i8042_kbd_poll_last_tries >
-						    i8042_kbd_poll_max_tries)
-							i8042_kbd_poll_max_tries =
-								i8042_kbd_poll_last_tries;
+					if (str & I8042_STR_OBF)
 						break;
-					}
+				}
+
+				if (str & I8042_STR_OBF) {
+					i8042_kbd_poll_hits++;
+					i8042_kbd_poll_last_tries =
+						tries0 - tries;
+					if (i8042_kbd_poll_last_tries >
+					    i8042_kbd_poll_max_tries)
+						i8042_kbd_poll_max_tries =
+							i8042_kbd_poll_last_tries;
 				}
 			}
 			if (~str & I8042_STR_OBF)
