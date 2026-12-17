@@ -137,6 +137,17 @@ static char i8042_kbd_firmware_id[128];
 static char i8042_aux_firmware_id[128];
 static struct fwnode_handle *i8042_kbd_fwnode;
 
+static bool i8042_grace_poll;
+static int i8042_kbd_poll_hits;
+module_param_named(kbd_poll_hits, i8042_kbd_poll_hits, int, 0444);
+MODULE_PARM_DESC(kbd_poll_hits, "Count of late keyboard bytes rescued by the IRQ grace poll");
+static int i8042_kbd_poll_max_tries;
+module_param_named(kbd_poll_max_tries, i8042_kbd_poll_max_tries, int, 0444);
+MODULE_PARM_DESC(kbd_poll_max_tries, "Most poll iterations a rescue ever needed (1us each)");
+static int i8042_kbd_poll_last_tries;
+module_param_named(kbd_poll_last_tries, i8042_kbd_poll_last_tries, int, 0444);
+MODULE_PARM_DESC(kbd_poll_last_tries, "Poll iterations needed by the most recent rescue");
+
 #include "i8042.h"
 
 /*
@@ -565,8 +576,37 @@ static bool i8042_handle_data(int irq)
 
 	scoped_guard(spinlock_irqsave, &i8042_lock) {
 		str = i8042_read_status();
-		if (unlikely(~str & I8042_STR_OBF))
-			return false;
+		if (unlikely(~str & I8042_STR_OBF)) {
+			/*
+			 * The EC of some laptops raises IRQ1 a few microseconds
+			 * before placing the keyboard byte in the output buffer.
+			 * Giving up after a single status read strands that byte
+			 * and wedges the EC keyboard, so poll briefly instead,
+			 * like the Windows i8042 driver does.
+			 */
+			if (irq && i8042_grace_poll) {
+				int tries = 10, tries0 = tries;
+
+				while (tries--) {
+					udelay(1);
+					str = i8042_read_status();
+					if (str & I8042_STR_OBF)
+						break;
+				}
+
+				if (str & I8042_STR_OBF) {
+					i8042_kbd_poll_hits++;
+					i8042_kbd_poll_last_tries =
+						tries0 - tries;
+					if (i8042_kbd_poll_last_tries >
+					    i8042_kbd_poll_max_tries)
+						i8042_kbd_poll_max_tries =
+							i8042_kbd_poll_last_tries;
+				}
+			}
+			if (~str & I8042_STR_OBF)
+				return false;
+		}
 
 		data = i8042_read_data();
 
