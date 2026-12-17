@@ -5306,7 +5306,7 @@ static int asus_wmi_add(struct platform_device *pdev)
 		if (acpi_has_method(NULL, ASUS_USB0_PWR_EC0_CSEE)
 					&& dmi_check_system(asus_rog_ally_device))
 			use_ally_mcu_hack = ASUS_WMI_ALLY_MCU_HACK_ENABLED;
-		if (dmi_match(DMI_BOARD_NAME, "RC71")) {
+		if (dmi_match(DMI_BOARD_NAME, "RC71L")) {
 			/*
 			 * These steps ensure the device is in a valid good state, this is
 			 * especially important for the Ally 1 after a reboot.
