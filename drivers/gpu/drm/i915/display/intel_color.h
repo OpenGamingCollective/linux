@@ -13,9 +13,13 @@ struct intel_crtc_state;
 struct intel_crtc;
 struct intel_display;
 struct intel_dsb;
+struct intel_plane;
 struct intel_plane_state;
 struct drm_property_blob;
 enum pipe;
+enum plane_id;
+
+#define LUT_3D_SIZE 17
 
 void intel_color_init_hooks(struct intel_display *display);
 int intel_color_init(struct intel_display *display);
@@ -46,7 +50,19 @@ void intel_color_plane_program_pipeline(struct intel_dsb *dsb,
 					const struct intel_plane_state *plane_state);
 void intel_color_plane_commit_arm(struct intel_dsb *dsb,
 				  const struct intel_plane_state *plane_state);
+void intel_color_plane_disable_arm(struct intel_dsb *dsb,
+				   struct intel_plane *plane,
+				   const struct intel_crtc_state *crtc_state);
 bool intel_color_crtc_has_3dlut(struct intel_display *display, enum pipe pipe);
+bool intel_color_plane_has_3dlut(struct intel_display *display,
+				 enum pipe pipe, enum plane_id plane_id);
+bool intel_color_crtc_has_post_blend_3dlut(struct intel_display *display, enum pipe pipe);
+int intel_color_add_affected_colorops(struct intel_atomic_state *state);
+struct drm_property_blob *
+intel_color_crtc_lut_3d(struct intel_atomic_state *state,
+			const struct intel_crtc_state *crtc_state);
+void intel_color_copy_pipeline_luts(struct intel_atomic_state *state,
+				    struct intel_crtc_state *crtc_state);
 u32 intel_color_background_color_drm_to_hw(u64 drm_background_color);
 u64 intel_color_background_color_hw_to_drm(u32 hw_background_color);
 

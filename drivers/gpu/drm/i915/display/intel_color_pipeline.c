@@ -12,9 +12,10 @@
 #include "skl_universal_plane.h"
 
 #define MAX_COLOR_PIPELINES 1
-#define MAX_COLOROP 4
-#define PLANE_DEGAMMA_SIZE 128
-#define PLANE_GAMMA_SIZE 32
+#define MAX_COLOROP 5
+/* The hardware LUTs end in an entry at 1.0 after 128 and 32 segments */
+#define PLANE_DEGAMMA_SIZE 129
+#define PLANE_GAMMA_SIZE 33
 
 static const struct drm_colorop_funcs intel_colorop_funcs = {
 	.destroy = intel_colorop_destroy,
@@ -31,6 +32,7 @@ static const struct drm_colorop_funcs intel_colorop_funcs = {
  * the pipeline totally unusable.
  */
 static const enum intel_color_block xe3plpd_primary_plane_pipeline[] = {
+	INTEL_PLANE_CB_CSC_FF,
 	INTEL_PLANE_CB_PRE_CSC_LUT,
 	INTEL_PLANE_CB_CSC,
 	INTEL_PLANE_CB_3DLUT,
@@ -38,18 +40,24 @@ static const enum intel_color_block xe3plpd_primary_plane_pipeline[] = {
 };
 
 static const enum intel_color_block hdr_plane_pipeline[] = {
+	INTEL_PLANE_CB_CSC_FF,
 	INTEL_PLANE_CB_PRE_CSC_LUT,
 	INTEL_PLANE_CB_CSC,
 	INTEL_PLANE_CB_POST_CSC_LUT,
 };
 
-static bool plane_has_3dlut(struct intel_display *display, enum pipe pipe,
-			    struct drm_plane *plane)
-{
-	return (DISPLAY_VER(display) >= 35 &&
-		intel_color_crtc_has_3dlut(display, pipe) &&
-		plane->type == DRM_PLANE_TYPE_PRIMARY);
-}
+static const enum intel_color_block sdr_plane_yuv_pipeline[] = {
+	INTEL_PLANE_CB_CSC_FF,
+	INTEL_PLANE_CB_POST_CSC_LUT,
+};
+
+static const u64 intel_plane_supported_csc_ff =
+		BIT(DRM_COLOROP_FM_YCBCR601_FULL_RGB) |
+		BIT(DRM_COLOROP_FM_YCBCR601_LIMITED_RGB) |
+		BIT(DRM_COLOROP_FM_YCBCR709_FULL_RGB) |
+		BIT(DRM_COLOROP_FM_YCBCR709_LIMITED_RGB) |
+		BIT(DRM_COLOROP_FM_YCBCR2020_NC_FULL_RGB) |
+		BIT(DRM_COLOROP_FM_YCBCR2020_NC_LIMITED_RGB);
 
 static
 struct intel_colorop *intel_color_pipeline_plane_add_colorop(struct drm_plane *plane,
@@ -81,7 +89,7 @@ struct intel_colorop *intel_color_pipeline_plane_add_colorop(struct drm_plane *p
 		break;
 	case INTEL_PLANE_CB_3DLUT:
 		ret = drm_plane_colorop_3dlut_init(dev, &colorop->base, plane,
-						   &intel_colorop_funcs, 17,
+						   &intel_colorop_funcs, LUT_3D_SIZE,
 						   DRM_COLOROP_LUT3D_INTERPOLATION_TETRAHEDRAL,
 						   true);
 		break;
@@ -90,6 +98,12 @@ struct intel_colorop *intel_color_pipeline_plane_add_colorop(struct drm_plane *p
 							  &intel_colorop_funcs,
 							  PLANE_GAMMA_SIZE,
 							  DRM_COLOROP_LUT1D_INTERPOLATION_LINEAR,
+							  DRM_COLOROP_FLAG_ALLOW_BYPASS);
+		break;
+	case INTEL_PLANE_CB_CSC_FF:
+		ret = drm_plane_colorop_fixed_matrix_init(dev, &colorop->base, plane,
+							  &intel_colorop_funcs,
+							  intel_plane_supported_csc_ff,
 							  DRM_COLOROP_FLAG_ALLOW_BYPASS);
 		break;
 	default:
@@ -123,12 +137,15 @@ int _intel_color_pipeline_plane_init(struct drm_plane *plane, struct drm_prop_en
 	int ret = 0;
 	int i;
 
-	if (plane_has_3dlut(display, pipe, plane)) {
+	if (intel_color_plane_has_3dlut(display, pipe, to_intel_plane(plane)->id)) {
 		pipeline = xe3plpd_primary_plane_pipeline;
 		pipeline_len = ARRAY_SIZE(xe3plpd_primary_plane_pipeline);
-	} else {
+	} else if (icl_is_hdr_plane(display, to_intel_plane(plane)->id)) {
 		pipeline = hdr_plane_pipeline;
 		pipeline_len = ARRAY_SIZE(hdr_plane_pipeline);
+	} else {
+		pipeline = sdr_plane_yuv_pipeline;
+		pipeline_len = ARRAY_SIZE(sdr_plane_yuv_pipeline);
 	}
 
 	for (i = 0; i < pipeline_len; i++) {
@@ -155,16 +172,10 @@ cleanup:
 
 int intel_color_pipeline_plane_init(struct drm_plane *plane, enum pipe pipe)
 {
-	struct drm_device *dev = plane->dev;
-	struct intel_display *display = to_intel_display(dev);
 	struct drm_prop_enum_list pipelines[MAX_COLOR_PIPELINES] = {};
 	int len = 0;
 	int ret = 0;
 	int i;
-
-	/* Currently expose pipeline only for HDR planes */
-	if (!icl_is_hdr_plane(display, to_intel_plane(plane)->id))
-		return 0;
 
 	/* Add pipeline consisting of transfer functions */
 	ret = _intel_color_pipeline_plane_init(plane, &pipelines[len], pipe);
@@ -178,5 +189,103 @@ int intel_color_pipeline_plane_init(struct drm_plane *plane, enum pipe pipe)
 		kfree(pipelines[i].name);
 
 out:
+	return ret;
+}
+
+static const enum intel_color_block crtc_pipeline[] = {
+	INTEL_CRTC_CB_PRE_CSC_LUT,
+	INTEL_CRTC_CB_POST_CSC_LUT,
+	INTEL_CRTC_CB_3DLUT,
+};
+
+static struct intel_colorop *
+intel_color_pipeline_crtc_add_colorop(struct intel_crtc *crtc,
+				      struct intel_colorop *prev,
+				      enum intel_color_block id)
+{
+	struct intel_display *display = to_intel_display(crtc);
+	u32 degamma_size = DISPLAY_INFO(display)->color.degamma_lut_size;
+	u32 gamma_size = DISPLAY_INFO(display)->color.gamma_lut_size;
+	struct drm_device *dev = crtc->base.dev;
+	struct intel_colorop *colorop;
+	int ret;
+
+	colorop = intel_colorop_create(id);
+	if (IS_ERR(colorop))
+		return colorop;
+
+	switch (id) {
+	case INTEL_CRTC_CB_PRE_CSC_LUT:
+		ret = drm_crtc_colorop_curve_1d_lut_init(dev, &colorop->base, &crtc->base,
+							 &intel_colorop_funcs,
+							 degamma_size,
+							 DRM_COLOROP_LUT1D_INTERPOLATION_LINEAR,
+							 DRM_COLOROP_FLAG_ALLOW_BYPASS);
+		break;
+	case INTEL_CRTC_CB_POST_CSC_LUT:
+		ret = drm_crtc_colorop_curve_1d_lut_init(dev, &colorop->base, &crtc->base,
+							 &intel_colorop_funcs,
+							 gamma_size,
+							 DRM_COLOROP_LUT1D_INTERPOLATION_LINEAR,
+							 DRM_COLOROP_FLAG_ALLOW_BYPASS);
+		break;
+	case INTEL_CRTC_CB_3DLUT:
+		ret = drm_crtc_colorop_3dlut_init(dev, &colorop->base, &crtc->base,
+						  &intel_colorop_funcs, LUT_3D_SIZE,
+						  DRM_COLOROP_LUT3D_INTERPOLATION_TETRAHEDRAL,
+						  DRM_COLOROP_FLAG_ALLOW_BYPASS);
+		break;
+	default:
+		drm_err(dev, "Invalid colorop id [%d]", id);
+		ret = -EINVAL;
+	}
+
+	if (ret)
+		goto cleanup;
+
+	if (prev)
+		drm_colorop_set_next_property(&prev->base, &colorop->base);
+
+	return colorop;
+
+cleanup:
+	intel_colorop_destroy(&colorop->base);
+	return ERR_PTR(ret);
+}
+
+int intel_color_pipeline_crtc_init(struct intel_crtc *crtc)
+{
+	struct intel_colorop *colorop[ARRAY_SIZE(crtc_pipeline)];
+	struct intel_colorop *prev = NULL;
+	struct drm_prop_enum_list pipeline;
+	int ret, i;
+
+	for (i = 0; i < ARRAY_SIZE(crtc_pipeline); i++) {
+		colorop[i] = intel_color_pipeline_crtc_add_colorop(crtc, prev, crtc_pipeline[i]);
+		if (IS_ERR(colorop[i])) {
+			ret = PTR_ERR(colorop[i]);
+			goto cleanup;
+		}
+
+		prev = colorop[i];
+	}
+
+	pipeline.type = colorop[0]->base.base.id;
+	pipeline.name = kasprintf(GFP_KERNEL, "Color Pipeline %d", colorop[0]->base.base.id);
+	if (!pipeline.name) {
+		ret = -ENOMEM;
+		goto cleanup;
+	}
+
+	ret = drm_crtc_create_color_pipeline_property(&crtc->base, &pipeline, 1);
+	kfree(pipeline.name);
+	if (ret)
+		goto cleanup;
+
+	return 0;
+
+cleanup:
+	while (--i >= 0)
+		intel_colorop_destroy(&colorop[i]->base);
 	return ret;
 }

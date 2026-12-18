@@ -683,6 +683,7 @@ struct intel_plane_state {
 		enum drm_color_range color_range;
 		enum drm_scaling_filter scaling_filter;
 		struct drm_property_blob *ctm, *degamma_lut, *gamma_lut, *lut_3d;
+		bool csc_ff_enable;
 	} hw;
 
 	struct i915_vma *ggtt_vma;
@@ -1036,7 +1037,9 @@ struct intel_crtc_state {
 	struct {
 		bool active, enable;
 		/* logical state of LUTs */
-		struct drm_property_blob *degamma_lut, *gamma_lut, *ctm;
+		struct drm_property_blob *degamma_lut, *gamma_lut, *ctm, *lut_3d;
+		/* colorop LUTs that degamma_lut and gamma_lut were converted from */
+		struct drm_property_blob *degamma_colorop, *gamma_colorop;
 		struct drm_display_mode mode, pipe_mode, adjusted_mode;
 		u32 background_color;
 		enum drm_scaling_filter scaling_filter;
@@ -1067,6 +1070,7 @@ struct intel_crtc_state {
 	bool update_wm_pre, update_wm_post; /* watermarks are updated */
 	bool fifo_changed; /* FIFO split is changed */
 	bool preload_luts;
+	bool update_lut_3d; /* reload the 3D LUT table? */
 	bool inherited; /* state inherited from BIOS? */
 
 	/* Ask the hardware to actually async flip? */
