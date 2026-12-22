@@ -48,7 +48,11 @@ unsigned long acpi_get_wakeup_address(void)
  */
 asmlinkage acpi_status __visible x86_acpi_enter_sleep_state(u8 state)
 {
-	return acpi_enter_sleep_state(state);
+	acpi_status status = acpi_enter_sleep_state(state);
+
+	if (state == ACPI_STATE_S3)
+		acpi_bc250_s3_aborted();
+	return status;
 }
 
 /**

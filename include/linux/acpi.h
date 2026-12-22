@@ -1681,4 +1681,10 @@ static inline bool acpi_node_backed_by_real_pxm(int nid)
 }
 #endif
 
+#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_X86) && defined(CONFIG_SUSPEND)
+void acpi_bc250_s3_aborted(void);
+#else
+static inline void acpi_bc250_s3_aborted(void) {}
+#endif
+
 #endif	/*_LINUX_ACPI_H*/
