@@ -32,6 +32,8 @@ static bool bc250_gpe_wake_marked;
 #endif
 #ifdef CONFIG_ACPI_SLEEP
 static bool bc250_gpe_wake_armed;
+static bool bc250_pm_async_saved;
+static bool bc250_pm_async_overridden;
 #endif
 #if defined(CONFIG_PM_SLEEP) && defined(CONFIG_X86) && defined(CONFIG_SUSPEND)
 static void bc250_set_s3_entered(bool entered);
@@ -577,6 +579,11 @@ static void acpi_pm_finish(void)
  */
 static void acpi_pm_start(u32 acpi_state)
 {
+	if (bc250_quirk && acpi_state == ACPI_STATE_S3 && !bc250_pm_async_overridden) {
+		bc250_pm_async_saved = pm_async_is_enabled();
+		pm_async_set_enabled(false);
+		bc250_pm_async_overridden = true;
+	}
 	acpi_target_sleep_state = acpi_state;
 	acpi_sleep_tts_switch(acpi_target_sleep_state);
 	acpi_scan_lock_acquire();
@@ -587,6 +594,10 @@ static void acpi_pm_start(u32 acpi_state)
  */
 static void acpi_pm_end(void)
 {
+	if (bc250_pm_async_overridden) {
+		pm_async_set_enabled(bc250_pm_async_saved);
+		bc250_pm_async_overridden = false;
+	}
 	acpi_bc250_disarm_gpe_wake();
 	acpi_turn_off_unused_power_resources();
 	acpi_scan_lock_release();
