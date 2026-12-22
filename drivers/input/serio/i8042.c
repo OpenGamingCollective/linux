@@ -138,15 +138,6 @@ static char i8042_aux_firmware_id[128];
 static struct fwnode_handle *i8042_kbd_fwnode;
 
 static bool i8042_grace_poll;
-static int i8042_kbd_poll_hits;
-module_param_named(kbd_poll_hits, i8042_kbd_poll_hits, int, 0444);
-MODULE_PARM_DESC(kbd_poll_hits, "Count of late keyboard bytes rescued by the IRQ grace poll");
-static int i8042_kbd_poll_max_tries;
-module_param_named(kbd_poll_max_tries, i8042_kbd_poll_max_tries, int, 0444);
-MODULE_PARM_DESC(kbd_poll_max_tries, "Most poll iterations a rescue ever needed (1us each)");
-static int i8042_kbd_poll_last_tries;
-module_param_named(kbd_poll_last_tries, i8042_kbd_poll_last_tries, int, 0444);
-MODULE_PARM_DESC(kbd_poll_last_tries, "Poll iterations needed by the most recent rescue");
 
 #include "i8042.h"
 
@@ -585,23 +576,13 @@ static bool i8042_handle_data(int irq)
 			 * like the Windows i8042 driver does.
 			 */
 			if (irq && i8042_grace_poll) {
-				int tries = 10, tries0 = tries;
+				int tries = 10;
 
 				while (tries--) {
 					udelay(1);
 					str = i8042_read_status();
 					if (str & I8042_STR_OBF)
 						break;
-				}
-
-				if (str & I8042_STR_OBF) {
-					i8042_kbd_poll_hits++;
-					i8042_kbd_poll_last_tries =
-						tries0 - tries;
-					if (i8042_kbd_poll_last_tries >
-					    i8042_kbd_poll_max_tries)
-						i8042_kbd_poll_max_tries =
-							i8042_kbd_poll_last_tries;
 				}
 			}
 			if (~str & I8042_STR_OBF)
@@ -1505,7 +1486,6 @@ static int i8042_setup_aux(void)
 		aux_enable = i8042_enable_mux_ports;
 	}
 
-	pr_info("i8042: diagnostic AUX IRQ = %d\n", I8042_AUX_IRQ);
 	error = request_irq(I8042_AUX_IRQ, i8042_interrupt, IRQF_SHARED,
 			    "i8042", i8042_platform_device);
 	if (error)
@@ -1533,7 +1513,6 @@ static int i8042_setup_kbd(void)
 	if (error)
 		return error;
 
-	pr_info("i8042: diagnostic KBD IRQ = %d\n", I8042_KBD_IRQ);
 	error = request_irq(I8042_KBD_IRQ, i8042_interrupt, IRQF_SHARED,
 			    "i8042", i8042_platform_device);
 	if (error)
