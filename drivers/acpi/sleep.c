@@ -27,6 +27,12 @@
 #include "sleep.h"
 
 static bool bc250_quirk;
+#ifdef CONFIG_SUSPEND
+static bool bc250_gpe_wake_marked;
+#endif
+#ifdef CONFIG_ACPI_SLEEP
+static bool bc250_gpe_wake_armed;
+#endif
 #if defined(CONFIG_PM_SLEEP) && defined(CONFIG_X86) && defined(CONFIG_SUSPEND)
 static void bc250_set_s3_entered(bool entered);
 #elif defined(CONFIG_SUSPEND)
@@ -87,6 +93,25 @@ static int acpi_sleep_prepare(u32 acpi_state)
 #endif
 	pr_info("Preparing to enter system sleep state S%d\n", acpi_state);
 	acpi_enable_wakeup_devices(acpi_state);
+#if defined(CONFIG_ACPI_SLEEP) && defined(CONFIG_SUSPEND)
+	if (bc250_gpe_wake_marked && acpi_state == ACPI_STATE_S3) {
+		acpi_event_status gpe_status = 0;
+		acpi_status status = acpi_get_gpe_status(NULL, 0x0b, &gpe_status);
+
+		if (ACPI_FAILURE(status)) {
+			pr_warn("bc250: failed to query GPE 0x0b status: %s\n",
+				acpi_format_exception(status));
+		} else if (!(gpe_status &
+			     (ACPI_EVENT_FLAG_HAS_HANDLER | ACPI_EVENT_FLAG_WAKE_ENABLED))) {
+			status = acpi_set_gpe_wake_mask(NULL, 0x0b, ACPI_GPE_ENABLE);
+			if (ACPI_FAILURE(status))
+				pr_warn("bc250: failed to enable GPE 0x0b wake mask: %s\n",
+					acpi_format_exception(status));
+			else
+				bc250_gpe_wake_armed = true;
+		}
+	}
+#endif
 	acpi_enter_sleep_state_prep(acpi_state);
 	return 0;
 }
@@ -484,6 +509,22 @@ static int acpi_pm_prepare(void)
 }
 
 /**
+ * acpi_bc250_disarm_gpe_wake - Clear the BC-250 GPE 0x0b wake mask if armed.
+ */
+static void acpi_bc250_disarm_gpe_wake(void)
+{
+	if (bc250_gpe_wake_armed) {
+		acpi_status status = acpi_set_gpe_wake_mask(NULL, 0x0b, ACPI_GPE_DISABLE);
+
+		if (ACPI_FAILURE(status))
+			pr_warn("bc250: failed to disable GPE 0x0b wake mask: %s\n",
+				acpi_format_exception(status));
+		else
+			bc250_gpe_wake_armed = false;
+	}
+}
+
+/**
  *	acpi_pm_finish - Instruct the platform to leave a sleep state.
  *
  *	This is called after we wake back up (or if entering the sleep state
@@ -501,6 +542,7 @@ static void acpi_pm_finish(void)
 		return;
 
 	pr_info("Waking up from system sleep state S%d\n", acpi_state);
+	acpi_bc250_disarm_gpe_wake();
 	acpi_disable_wakeup_devices(acpi_state);
 	acpi_leave_sleep_state(acpi_state);
 
@@ -545,6 +587,7 @@ static void acpi_pm_start(u32 acpi_state)
  */
 static void acpi_pm_end(void)
 {
+	acpi_bc250_disarm_gpe_wake();
 	acpi_turn_off_unused_power_resources();
 	acpi_scan_lock_release();
 	/*
@@ -1293,6 +1336,24 @@ int __init acpi_sleep_init(void)
 
 	acpi_sleep_syscore_init();
 	acpi_sleep_suspend_setup();
+#ifdef CONFIG_SUSPEND
+	if (bc250_quirk && sleep_states[ACPI_STATE_S3]) {
+		acpi_event_status gpe_status = 0;
+		acpi_status status = acpi_get_gpe_status(NULL, 0x0b, &gpe_status);
+
+		if (ACPI_FAILURE(status)) {
+			pr_warn("bc250: failed to query GPE 0x0b status: %s\n",
+				acpi_format_exception(status));
+		} else if (!(gpe_status & ACPI_EVENT_FLAG_HAS_HANDLER)) {
+			status = acpi_mark_gpe_for_wake(NULL, 0x0b);
+			if (ACPI_FAILURE(status))
+				pr_warn("bc250: failed to mark GPE 0x0b for wake: %s\n",
+					acpi_format_exception(status));
+			else
+				bc250_gpe_wake_marked = true;
+		}
+	}
+#endif
 	acpi_sleep_hibernate_setup();
 
 	if (acpi_sleep_state_supported(ACPI_STATE_S5)) {
