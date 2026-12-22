@@ -543,6 +543,7 @@ struct clk_mgr_internal {
 
 	bool dpm_present;
 	bool pme_trigger_pending;
+	bool dentist_kicked;
 };
 
 struct clk_mgr_internal_funcs {

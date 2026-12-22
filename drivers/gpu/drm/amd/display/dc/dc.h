@@ -631,6 +631,7 @@ struct dc_config {
 	struct spl_sharpness_range dcn_sharpness_range;
 	struct spl_sharpness_range dcn_override_sharpness_range;
 	bool no_native422_support;
+	bool dentist_kick_on_init;
 };
 
 enum visual_confirm {
