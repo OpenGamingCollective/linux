@@ -1505,6 +1505,7 @@ static int i8042_setup_aux(void)
 		aux_enable = i8042_enable_mux_ports;
 	}
 
+	pr_info("i8042: diagnostic AUX IRQ = %d\n", I8042_AUX_IRQ);
 	error = request_irq(I8042_AUX_IRQ, i8042_interrupt, IRQF_SHARED,
 			    "i8042", i8042_platform_device);
 	if (error)
@@ -1532,6 +1533,7 @@ static int i8042_setup_kbd(void)
 	if (error)
 		return error;
 
+	pr_info("i8042: diagnostic KBD IRQ = %d\n", I8042_KBD_IRQ);
 	error = request_irq(I8042_KBD_IRQ, i8042_interrupt, IRQF_SHARED,
 			    "i8042", i8042_platform_device);
 	if (error)
