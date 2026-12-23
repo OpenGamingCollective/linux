@@ -41,6 +41,38 @@
 #define FEATURE_KBD_LED_REPORT_ID1 0x5d
 #define FEATURE_KBD_LED_REPORT_ID2 0x5e
 
+#define ALLY_RGB_CMD_CONFIG 0xb3
+#define ALLY_RGB_ZONE_ALL 0x00
+#define ALLY_RGB_SPEED_SLOW 0xe1
+#define ALLY_RGB_SPEED_MED 0xeb
+#define ALLY_RGB_SPEED_FAST 0xf5
+#define ALLY_RGB_HW_LEVEL_MAX 3
+#define ALLY_RGB_HW_LEVEL_UNKNOWN 0xff
+
+enum ally_rgb_effect {
+	ALLY_RGB_EFFECT_MONOCOLOR = 0x00,
+	ALLY_RGB_EFFECT_BREATHE = 0x01,
+	ALLY_RGB_EFFECT_CHROMA = 0x02,
+	ALLY_RGB_EFFECT_RAINBOW = 0x03,
+	ALLY_RGB_EFFECT_STROBE = 0x0a,
+};
+
+enum ally_rgb_direction {
+	ALLY_RGB_DIRECTION_REVERSE = 0x00,
+	ALLY_RGB_DIRECTION_FORWARD = 0x01,
+};
+
+static const struct {
+	u8 effect;
+	const char *name;
+} ally_rgb_effects[] = {
+	{ ALLY_RGB_EFFECT_MONOCOLOR, "monocolor" },
+	{ ALLY_RGB_EFFECT_BREATHE, "breathe" },
+	{ ALLY_RGB_EFFECT_CHROMA, "chroma" },
+	{ ALLY_RGB_EFFECT_RAINBOW, "rainbow" },
+	{ ALLY_RGB_EFFECT_STROBE, "strobe" },
+};
+
 #define BTN_DATA_LEN 11;
 #define BTN_CODE_BYTES_LEN 8
 
@@ -389,7 +421,10 @@ struct ally_rgb_dev {
 
 	bool removed;
 	bool attr_group_added;
+	bool rc74xa;
 	bool update_rgb;
+	bool update_aura;
+	u8 hw_level;
 	uint8_t red[4];
 	uint8_t green[4];
 	uint8_t blue[4];
@@ -397,10 +432,16 @@ struct ally_rgb_dev {
 
 struct ally_rgb_data {
 	uint8_t brightness;
+	unsigned int intensity[3];
 	uint8_t red[4];
 	uint8_t green[4];
 	uint8_t blue[4];
 	bool initialized;
+	bool aura_valid;
+	u8 effect;
+	u8 speed;
+	u8 direction;
+	bool enabled;
 };
 
 static struct ally_drvdata {
@@ -1749,15 +1790,120 @@ static void ally_rgb_schedule_work(struct ally_rgb_dev *led)
 	spin_unlock_irqrestore(&led->lock, flags);
 }
 
+static int ally_rgb_set_bright_level(struct hid_device *hdev, u8 level)
+{
+	u8 buf[] = { FEATURE_KBD_LED_REPORT_ID1, 0xba, 0xc5, 0xc4, level };
+
+	return asus_dev_set_report(hdev, buf, sizeof(buf));
+}
+
 /*
  * The RGB still has the basic 0-3 level brightness. Since the multicolour
  * brightness is being used in place, set this to max
  */
 static int ally_rgb_set_bright_base_max(struct hid_device *hdev)
 {
-	u8 buf[] = { FEATURE_KBD_LED_REPORT_ID1, 0xba, 0xc5, 0xc4, 0x02 };
+	return ally_rgb_set_bright_level(hdev, 0x02);
+}
+
+static u8 ally_rgb_bright_to_level(unsigned int brightness)
+{
+	if (!brightness)
+		return 0;
+	if (brightness <= 85)
+		return 1;
+	if (brightness <= 170)
+		return 2;
+	return ALLY_RGB_HW_LEVEL_MAX;
+}
+
+static u8 ally_rgb_speed_to_hw(u8 speed)
+{
+	if (speed <= 33)
+		return ALLY_RGB_SPEED_SLOW;
+	if (speed <= 66)
+		return ALLY_RGB_SPEED_MED;
+	return ALLY_RGB_SPEED_FAST;
+}
+
+static int ally_rgb_send_effect(struct hid_device *hdev, u8 zone, u8 effect,
+				u8 red, u8 green, u8 blue, u8 speed_hw,
+				u8 direction)
+{
+	u8 buf[FEATURE_ROG_ALLY_REPORT_SIZE] = {
+		[0] = FEATURE_ROG_ALLY_REPORT_ID,
+		[1] = ALLY_RGB_CMD_CONFIG,
+		[2] = zone,
+		[3] = effect,
+		[4] = red,
+		[5] = green,
+		[6] = blue,
+		[7] = speed_hw,
+		[8] = direction,
+	};
 
 	return asus_dev_set_report(hdev, buf, sizeof(buf));
+}
+
+/*
+ * Latch the Aura effect report: SET (0xb5) makes the MCU display it,
+ * APPLY (0xb4) persists it as the MCU default. Send SET before APPLY to
+ * avoid briefly flashing the previous effect.
+ */
+static int ally_rgb_latch(struct hid_device *hdev, bool apply)
+{
+	int ret;
+
+	ret = asus_dev_set_report(hdev, EC_MODE_LED_SET, sizeof(EC_MODE_LED_SET));
+	if (ret < 0 || !apply)
+		return ret;
+
+	return asus_dev_set_report(hdev, EC_MODE_LED_APPLY, sizeof(EC_MODE_LED_APPLY));
+}
+
+static int ally_rgb_send_aura(struct hid_device *hdev, u8 effect, u8 red,
+			      u8 green, u8 blue, u8 speed, u8 direction,
+			      bool apply)
+{
+	int ret;
+
+	ret = ally_rgb_send_effect(hdev, ALLY_RGB_ZONE_ALL, effect, red, green,
+				   blue, ally_rgb_speed_to_hw(speed), direction);
+	if (ret < 0)
+		return ret;
+
+	return ally_rgb_latch(hdev, apply);
+}
+
+static int ally_rgb_send_aura_static(struct hid_device *hdev, u8 red, u8 green,
+				     u8 blue, bool apply)
+{
+	int ret;
+
+	ret = ally_rgb_send_effect(hdev, ALLY_RGB_ZONE_ALL,
+				   ALLY_RGB_EFFECT_MONOCOLOR,
+				   red, green, blue, 0, 0);
+	if (ret < 0)
+		return ret;
+
+	return ally_rgb_latch(hdev, apply);
+}
+
+static void ally_rgb_aura_defaults(void)
+{
+	struct ally_rgb_data *cfg = &drvdata.led_rgb_data;
+
+	if (cfg->aura_valid)
+		return;
+
+	cfg->effect = ALLY_RGB_EFFECT_MONOCOLOR;
+	cfg->speed = 50;
+	cfg->direction = ALLY_RGB_DIRECTION_FORWARD;
+	cfg->enabled = true;
+	cfg->intensity[0] = 0xff;
+	cfg->intensity[1] = 0xff;
+	cfg->intensity[2] = 0xff;
+	cfg->aura_valid = true;
 }
 
 /*
@@ -1826,6 +1972,228 @@ static ssize_t sleep_animation_index_show(struct device *dev,
 }
 DEVICE_ATTR_RO(sleep_animation_index);
 
+static struct ally_rgb_dev *ally_rgb_from_dev(struct device *dev)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+
+	return container_of(lcdev_to_mccdev(cdev), struct ally_rgb_dev, led_rgb_dev);
+}
+
+static void ally_rgb_queue_aura(struct ally_rgb_dev *led)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&led->lock, flags);
+	led->update_aura = true;
+	drvdata.led_rgb_data.initialized = true;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	ally_rgb_schedule_work(led);
+}
+
+static ssize_t ally_rgb_effect_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct ally_rgb_dev *led = ally_rgb_from_dev(dev);
+	unsigned long flags;
+	u8 effect;
+
+	spin_lock_irqsave(&led->lock, flags);
+	effect = drvdata.led_rgb_data.effect;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	for (int i = 0; i < ARRAY_SIZE(ally_rgb_effects); i++) {
+		if (ally_rgb_effects[i].effect == effect)
+			return sysfs_emit(buf, "%s\n", ally_rgb_effects[i].name);
+	}
+
+	return -EINVAL;
+}
+
+static ssize_t ally_rgb_effect_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct ally_rgb_dev *led = ally_rgb_from_dev(dev);
+	unsigned long flags;
+	int i;
+
+	if (sysfs_streq(buf, "static")) {
+		i = 0;
+	} else {
+		for (i = 0; i < ARRAY_SIZE(ally_rgb_effects); i++) {
+			if (sysfs_streq(buf, ally_rgb_effects[i].name))
+				break;
+		}
+		if (i == ARRAY_SIZE(ally_rgb_effects))
+			return -EINVAL;
+	}
+
+	spin_lock_irqsave(&led->lock, flags);
+	drvdata.led_rgb_data.effect = ally_rgb_effects[i].effect;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	ally_rgb_queue_aura(led);
+
+	return count;
+}
+ALLY_DEVICE_ATTR_RW(ally_rgb_effect, effect);
+
+static ssize_t ally_rgb_effect_index_show(struct device *dev,
+					  struct device_attribute *attr,
+					  char *buf)
+{
+	int len = 0;
+
+	for (int i = 0; i < ARRAY_SIZE(ally_rgb_effects); i++)
+		len += sysfs_emit_at(buf, len, "%s%s", i ? " " : "",
+				     ally_rgb_effects[i].name);
+	len += sysfs_emit_at(buf, len, "\n");
+
+	return len;
+}
+ALLY_DEVICE_ATTR_RO(ally_rgb_effect_index, effect_index);
+
+static ssize_t ally_rgb_speed_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct ally_rgb_dev *led = ally_rgb_from_dev(dev);
+	unsigned long flags;
+	u8 speed;
+
+	spin_lock_irqsave(&led->lock, flags);
+	speed = drvdata.led_rgb_data.speed;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	return sysfs_emit(buf, "%u\n", speed);
+}
+
+static ssize_t ally_rgb_speed_store(struct device *dev,
+				    struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	struct ally_rgb_dev *led = ally_rgb_from_dev(dev);
+	unsigned long flags;
+	u8 val;
+	int ret;
+
+	ret = kstrtou8(buf, 0, &val);
+	if (ret)
+		return ret;
+	if (val > 100)
+		return -EINVAL;
+
+	spin_lock_irqsave(&led->lock, flags);
+	drvdata.led_rgb_data.speed = val;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	ally_rgb_queue_aura(led);
+
+	return count;
+}
+ALLY_DEVICE_ATTR_RW(ally_rgb_speed, speed);
+
+static ssize_t ally_rgb_speed_range_show(struct device *dev,
+					 struct device_attribute *attr,
+					 char *buf)
+{
+	return sysfs_emit(buf, "0-100\n");
+}
+ALLY_DEVICE_ATTR_RO(ally_rgb_speed_range, speed_range);
+
+static ssize_t ally_rgb_direction_show(struct device *dev,
+				       struct device_attribute *attr, char *buf)
+{
+	struct ally_rgb_dev *led = ally_rgb_from_dev(dev);
+	unsigned long flags;
+	u8 dir;
+
+	spin_lock_irqsave(&led->lock, flags);
+	dir = drvdata.led_rgb_data.direction;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	return sysfs_emit(buf, "%s\n",
+			  dir == ALLY_RGB_DIRECTION_REVERSE ? "reverse" : "forward");
+}
+
+static ssize_t ally_rgb_direction_store(struct device *dev,
+					struct device_attribute *attr,
+					const char *buf, size_t count)
+{
+	struct ally_rgb_dev *led = ally_rgb_from_dev(dev);
+	unsigned long flags;
+	u8 dir;
+
+	if (sysfs_streq(buf, "forward"))
+		dir = ALLY_RGB_DIRECTION_FORWARD;
+	else if (sysfs_streq(buf, "reverse"))
+		dir = ALLY_RGB_DIRECTION_REVERSE;
+	else
+		return -EINVAL;
+
+	spin_lock_irqsave(&led->lock, flags);
+	drvdata.led_rgb_data.direction = dir;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	ally_rgb_queue_aura(led);
+
+	return count;
+}
+ALLY_DEVICE_ATTR_RW(ally_rgb_direction, direction);
+
+static ssize_t ally_rgb_direction_index_show(struct device *dev,
+					     struct device_attribute *attr,
+					     char *buf)
+{
+	return sysfs_emit(buf, "forward reverse\n");
+}
+ALLY_DEVICE_ATTR_RO(ally_rgb_direction_index, direction_index);
+
+static ssize_t ally_rgb_enabled_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct ally_rgb_dev *led = ally_rgb_from_dev(dev);
+	unsigned long flags;
+	bool enabled;
+
+	spin_lock_irqsave(&led->lock, flags);
+	enabled = drvdata.led_rgb_data.enabled;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	return sysfs_emit(buf, "%s\n", enabled ? "true" : "false");
+}
+
+static ssize_t ally_rgb_enabled_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct ally_rgb_dev *led = ally_rgb_from_dev(dev);
+	unsigned long flags;
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	spin_lock_irqsave(&led->lock, flags);
+	drvdata.led_rgb_data.enabled = val;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	ally_rgb_queue_aura(led);
+
+	return count;
+}
+ALLY_DEVICE_ATTR_RW(ally_rgb_enabled, enabled);
+
+static ssize_t ally_rgb_enabled_index_show(struct device *dev,
+					   struct device_attribute *attr,
+					   char *buf)
+{
+	return sysfs_emit(buf, "true false\n");
+}
+ALLY_DEVICE_ATTR_RO(ally_rgb_enabled_index, enabled_index);
+
 static struct attribute *ally_rgb_attrs[] = {
 	&dev_attr_sleep_animation.attr,
 	&dev_attr_sleep_animation_index.attr,
@@ -1836,16 +2204,106 @@ static const struct attribute_group ally_rgb_attr_group = {
 	.attrs = ally_rgb_attrs,
 };
 
+static struct attribute *ally_rc74xa_rgb_attrs[] = {
+	&dev_attr_sleep_animation.attr,
+	&dev_attr_sleep_animation_index.attr,
+	&dev_attr_ally_rgb_effect.attr,
+	&dev_attr_ally_rgb_effect_index.attr,
+	&dev_attr_ally_rgb_speed.attr,
+	&dev_attr_ally_rgb_speed_range.attr,
+	&dev_attr_ally_rgb_direction.attr,
+	&dev_attr_ally_rgb_direction_index.attr,
+	&dev_attr_ally_rgb_enabled.attr,
+	&dev_attr_ally_rgb_enabled_index.attr,
+	NULL
+};
+
+static const struct attribute_group ally_rc74xa_rgb_attr_group = {
+	.attrs = ally_rc74xa_rgb_attrs,
+};
+
+static void ally_rgb_do_work_rc74xa(struct ally_rgb_dev *led)
+{
+	struct ally_rgb_data *cfg = &drvdata.led_rgb_data;
+	u8 effect, speed, direction, level, red, green, blue;
+	unsigned int bright, raw_r, raw_g, raw_b;
+	bool update_aura, enabled;
+	unsigned long flags;
+	int ret;
+
+	spin_lock_irqsave(&led->lock, flags);
+	if (!led->update_rgb && !led->update_aura) {
+		spin_unlock_irqrestore(&led->lock, flags);
+		return;
+	}
+
+	enabled = cfg->enabled;
+	effect = enabled ? cfg->effect : ALLY_RGB_EFFECT_MONOCOLOR;
+	speed = cfg->speed;
+	direction = cfg->direction;
+	bright = min_t(unsigned int, led->led_rgb_dev.led_cdev.brightness, 255);
+	raw_r = min_t(unsigned int, led->led_rgb_dev.subled_info[0].intensity, 255);
+	raw_g = min_t(unsigned int, led->led_rgb_dev.subled_info[1].intensity, 255);
+	raw_b = min_t(unsigned int, led->led_rgb_dev.subled_info[2].intensity, 255);
+
+	if (effect == ALLY_RGB_EFFECT_MONOCOLOR) {
+		if (enabled) {
+			red = (raw_r * bright) / 255;
+			green = (raw_g * bright) / 255;
+			blue = (raw_b * bright) / 255;
+		} else {
+			red = 0;
+			green = 0;
+			blue = 0;
+		}
+		led->red[0] = red;
+		led->green[0] = green;
+		led->blue[0] = blue;
+		level = enabled ? ALLY_RGB_HW_LEVEL_MAX : 0;
+	} else {
+		red = raw_r;
+		green = raw_g;
+		blue = raw_b;
+		level = ally_rgb_bright_to_level(bright);
+	}
+
+	update_aura = led->update_aura;
+	led->update_rgb = false;
+	led->update_aura = false;
+	spin_unlock_irqrestore(&led->lock, flags);
+
+	if (effect != ALLY_RGB_EFFECT_MONOCOLOR)
+		ret = ally_rgb_send_aura(led->hdev, effect, red, green, blue,
+					 speed, direction, update_aura);
+	else
+		ret = ally_rgb_send_aura_static(led->hdev, red, green, blue,
+						update_aura);
+	if (ret < 0)
+		hid_err(led->hdev, "Ally failed to set RGB effect: %d\n", ret);
+
+	if (level != led->hw_level) {
+		ret = ally_rgb_set_bright_level(led->hdev, level);
+		if (ret < 0)
+			hid_err(led->hdev, "Ally failed to set RGB brightness: %d\n", ret);
+		else
+			led->hw_level = level;
+	}
+}
+
 static void ally_rgb_do_work(struct work_struct *work)
 {
 	struct ally_rgb_dev *led = container_of(work, struct ally_rgb_dev, work);
-	int ret;
-	unsigned long flags;
-
 	u8 buf[16] = { [0] = FEATURE_ROG_ALLY_REPORT_ID,
 		       [1] = FEATURE_ROG_ALLY_CODE_PAGE,
 		       [2] = xpad_cmd_set_leds,
 		       [3] = xpad_cmd_len_leds };
+	int ret;
+	unsigned long flags;
+
+	if (led->rc74xa) {
+		ally_rgb_do_work_rc74xa(led);
+		return;
+	}
 
 	spin_lock_irqsave(&led->lock, flags);
 	if (!led->update_rgb) {
@@ -1854,9 +2312,9 @@ static void ally_rgb_do_work(struct work_struct *work)
 	}
 
 	for (int i = 0; i < 4; i++) {
-		buf[5 + i * 3] = drvdata.led_rgb_dev->green[i];
-		buf[6 + i * 3] = drvdata.led_rgb_dev->blue[i];
-		buf[4 + i * 3] = drvdata.led_rgb_dev->red[i];
+		buf[5 + i * 3] = led->green[i];
+		buf[6 + i * 3] = led->blue[i];
+		buf[4 + i * 3] = led->red[i];
 	}
 	led->update_rgb = false;
 
@@ -1877,15 +2335,24 @@ static void ally_rgb_set(struct led_classdev *cdev, enum led_brightness brightne
 	led_mc_calc_color_components(mc_cdev, brightness);
 	spin_lock_irqsave(&led->lock, flags);
 	led->update_rgb = true;
-	bright = mc_cdev->led_cdev.brightness;
-	for (int i = 0; i < 4; i++) {
-		intensity = mc_cdev->subled_info[i].intensity;
-		drvdata.led_rgb_dev->red[i] = (((intensity >> 16) & 0xFF) * bright) / 255;
-		drvdata.led_rgb_dev->green[i] = (((intensity >> 8) & 0xFF) * bright) / 255;
-		drvdata.led_rgb_dev->blue[i] = ((intensity & 0xFF) * bright) / 255;
+	if (led->rc74xa) {
+		led->red[0] = mc_cdev->subled_info[0].brightness;
+		led->green[0] = mc_cdev->subled_info[1].brightness;
+		led->blue[0] = mc_cdev->subled_info[2].brightness;
+		for (int i = 0; i < 3; i++)
+			drvdata.led_rgb_data.intensity[i] =
+				mc_cdev->subled_info[i].intensity;
+	} else {
+		bright = mc_cdev->led_cdev.brightness;
+		for (int i = 0; i < 4; i++) {
+			intensity = mc_cdev->subled_info[i].intensity;
+			led->red[i] = (((intensity >> 16) & 0xFF) * bright) / 255;
+			led->green[i] = (((intensity >> 8) & 0xFF) * bright) / 255;
+			led->blue[i] = ((intensity & 0xFF) * bright) / 255;
+		}
 	}
-	spin_unlock_irqrestore(&led->lock, flags);
 	drvdata.led_rgb_data.initialized = true;
+	spin_unlock_irqrestore(&led->lock, flags);
 
 	ally_rgb_schedule_work(led);
 }
@@ -1920,8 +2387,59 @@ static int ally_rgb_set_static_from_multi(struct hid_device *hdev)
 static void ally_rgb_store_settings(void)
 {
 	int arr_size = sizeof(drvdata.led_rgb_data.red);
-
 	struct ally_rgb_dev *led_rgb = drvdata.led_rgb_dev;
+
+	if (led_rgb->rc74xa) {
+		u8 effect, speed, direction, red, green, blue;
+		unsigned int intensity[3];
+		bool enabled, initialized;
+		unsigned long flags;
+
+		spin_lock_irqsave(&led_rgb->lock, flags);
+		initialized = drvdata.led_rgb_data.initialized;
+		if (initialized) {
+			unsigned int bright = min_t(unsigned int,
+						    led_rgb->led_rgb_dev.led_cdev.brightness,
+						    255);
+
+			drvdata.led_rgb_data.brightness = bright;
+			for (int i = 0; i < 3; i++) {
+				intensity[i] = min_t(unsigned int,
+						     led_rgb->led_rgb_dev.subled_info[i].intensity,
+						     255);
+				drvdata.led_rgb_data.intensity[i] = intensity[i];
+			}
+			red = (intensity[0] * bright) / 255;
+			green = (intensity[1] * bright) / 255;
+			blue = (intensity[2] * bright) / 255;
+			led_rgb->red[0] = red;
+			led_rgb->green[0] = green;
+			led_rgb->blue[0] = blue;
+			memcpy(drvdata.led_rgb_data.red, led_rgb->red, arr_size);
+			memcpy(drvdata.led_rgb_data.green, led_rgb->green, arr_size);
+			memcpy(drvdata.led_rgb_data.blue, led_rgb->blue, arr_size);
+			enabled = drvdata.led_rgb_data.enabled;
+			effect = drvdata.led_rgb_data.effect;
+			speed = drvdata.led_rgb_data.speed;
+			direction = drvdata.led_rgb_data.direction;
+		}
+		spin_unlock_irqrestore(&led_rgb->lock, flags);
+
+		if (!initialized)
+			return;
+
+		if (!enabled) {
+			ally_rgb_send_aura_static(led_rgb->hdev, 0, 0, 0, true);
+			ally_rgb_set_bright_level(led_rgb->hdev, 0);
+		} else if (effect != ALLY_RGB_EFFECT_MONOCOLOR) {
+			ally_rgb_send_aura(led_rgb->hdev, effect,
+					   intensity[0], intensity[1], intensity[2],
+					   speed, direction, true);
+		} else {
+			ally_rgb_send_aura_static(led_rgb->hdev, red, green, blue, true);
+		}
+		return;
+	}
 
 	drvdata.led_rgb_data.brightness = led_rgb->led_rgb_dev.led_cdev.brightness;
 
@@ -1940,10 +2458,15 @@ static void ally_rgb_restore_settings(struct ally_rgb_dev *led_rgb, struct led_c
 	memcpy(led_rgb->red, drvdata.led_rgb_data.red, arr_size);
 	memcpy(led_rgb->green, drvdata.led_rgb_data.green, arr_size);
 	memcpy(led_rgb->blue, drvdata.led_rgb_data.blue, arr_size);
-	for (int i = 0; i < 4; i++) {
-		mc_led_info[i].intensity = (drvdata.led_rgb_data.red[i] << 16) |
-					   (drvdata.led_rgb_data.green[i] << 8) |
-					   drvdata.led_rgb_data.blue[i];
+	if (led_rgb->rc74xa) {
+		for (int i = 0; i < 3; i++)
+			mc_led_info[i].intensity = drvdata.led_rgb_data.intensity[i];
+	} else {
+		for (int i = 0; i < 4; i++) {
+			mc_led_info[i].intensity = (drvdata.led_rgb_data.red[i] << 16) |
+						   (drvdata.led_rgb_data.green[i] << 8) |
+						   drvdata.led_rgb_data.blue[i];
+		}
 	}
 	led_cdev->brightness = drvdata.led_rgb_data.brightness;
 }
@@ -1954,6 +2477,7 @@ static void ally_rgb_resume(void)
 	struct ally_rgb_dev *led_rgb = drvdata.led_rgb_dev;
 	struct led_classdev *led_cdev;
 	struct mc_subled *mc_led_info;
+	unsigned long flags;
 
 	if (!led_rgb)
 		return;
@@ -1962,48 +2486,73 @@ static void ally_rgb_resume(void)
 	mc_led_info = led_rgb->led_rgb_dev.subled_info;
 
 	if (drvdata.led_rgb_data.initialized) {
+		spin_lock_irqsave(&led_rgb->lock, flags);
 		ally_rgb_restore_settings(led_rgb, led_cdev, mc_led_info);
+		led_rgb->hw_level = ALLY_RGB_HW_LEVEL_UNKNOWN;
 		led_rgb->update_rgb = true;
+		spin_unlock_irqrestore(&led_rgb->lock, flags);
+
 		ally_rgb_schedule_work(led_rgb);
-		ally_rgb_set_bright_base_max(led_rgb->hdev);
+		if (!led_rgb->rc74xa)
+			ally_rgb_set_bright_base_max(led_rgb->hdev);
 	}
 }
+
+static const struct mc_subled ally_rc74xa_rgb_subled_info[] = {
+	{ .color_index = LED_COLOR_ID_RED, .intensity = 0xff, .channel = 0 },
+	{ .color_index = LED_COLOR_ID_GREEN, .intensity = 0xff, .channel = 1 },
+	{ .color_index = LED_COLOR_ID_BLUE, .intensity = 0xff, .channel = 2 },
+};
 
 static int ally_rgb_register(struct hid_device *hdev, struct ally_rgb_dev *led_rgb)
 {
 	struct mc_subled *mc_led_info;
 	struct led_classdev *led_cdev;
 
-	mc_led_info =
-		devm_kmalloc_array(&hdev->dev, 12, sizeof(*mc_led_info), GFP_KERNEL | __GFP_ZERO);
-	if (!mc_led_info)
-		return -ENOMEM;
-
-	mc_led_info[0].color_index = LED_COLOR_ID_RGB;
-	mc_led_info[1].color_index = LED_COLOR_ID_RGB;
-	mc_led_info[2].color_index = LED_COLOR_ID_RGB;
-	mc_led_info[3].color_index = LED_COLOR_ID_RGB;
-
-	/*
-	 * Each zone's intensity is a packed 0xRRGGBB value. Without max_intensity,
-	 * the multicolor class falls back to max_brightness (255) and clamps the
-	 * written intensity to it, leaving only the blue channel reachable.
-	 */
-	for (int i = 0; i < 4; i++)
-		mc_led_info[i].max_intensity = 0xFFFFFF;
-
-	led_rgb->led_rgb_dev.subled_info = mc_led_info;
-	led_rgb->led_rgb_dev.num_colors = 4;
-
 	led_cdev = &led_rgb->led_rgb_dev.led_cdev;
+
+	if (led_rgb->rc74xa) {
+		mc_led_info = devm_kmemdup(&hdev->dev, ally_rc74xa_rgb_subled_info,
+					   sizeof(ally_rc74xa_rgb_subled_info),
+					   GFP_KERNEL);
+		if (!mc_led_info)
+			return -ENOMEM;
+
+		led_rgb->led_rgb_dev.subled_info = mc_led_info;
+		led_rgb->led_rgb_dev.num_colors = ARRAY_SIZE(ally_rc74xa_rgb_subled_info);
+		led_cdev->color = LED_COLOR_ID_RGB;
+		led_cdev->name = "ally:rgb:joystick_rings";
+	} else {
+		mc_led_info =
+			devm_kmalloc_array(&hdev->dev, 12, sizeof(*mc_led_info),
+					   GFP_KERNEL | __GFP_ZERO);
+		if (!mc_led_info)
+			return -ENOMEM;
+
+		mc_led_info[0].color_index = LED_COLOR_ID_RGB;
+		mc_led_info[1].color_index = LED_COLOR_ID_RGB;
+		mc_led_info[2].color_index = LED_COLOR_ID_RGB;
+		mc_led_info[3].color_index = LED_COLOR_ID_RGB;
+
+		/*
+		 * Each zone's intensity is a packed 0xRRGGBB value. Without max_intensity,
+		 * the multicolor class falls back to max_brightness (255) and clamps the
+		 * written intensity to it, leaving only the blue channel reachable.
+		 */
+		for (int i = 0; i < 4; i++)
+			mc_led_info[i].max_intensity = 0xFFFFFF;
+
+		led_rgb->led_rgb_dev.subled_info = mc_led_info;
+		led_rgb->led_rgb_dev.num_colors = 4;
+		led_cdev->name = "ally:rgb:joystick_rings";
+	}
+
 	led_cdev->brightness = 128;
-	led_cdev->name = "ally:rgb:joystick_rings";
 	led_cdev->max_brightness = 255;
 	led_cdev->brightness_set = ally_rgb_set;
 
-	if (drvdata.led_rgb_data.initialized) {
+	if (drvdata.led_rgb_data.initialized)
 		ally_rgb_restore_settings(led_rgb, led_cdev, mc_led_info);
-	}
 
 	return devm_led_classdev_multicolor_register(&hdev->dev, &led_rgb->led_rgb_dev);
 }
@@ -2011,11 +2560,31 @@ static int ally_rgb_register(struct hid_device *hdev, struct ally_rgb_dev *led_r
 static struct ally_rgb_dev *ally_rgb_create(struct hid_device *hdev)
 {
 	struct ally_rgb_dev *led_rgb;
+	const struct attribute_group *attr_group;
+	unsigned long flags;
 	int ret;
 
 	led_rgb = devm_kzalloc(&hdev->dev, sizeof(struct ally_rgb_dev), GFP_KERNEL);
 	if (!led_rgb)
 		return ERR_PTR(-ENOMEM);
+
+	led_rgb->hdev = hdev;
+	led_rgb->removed = false;
+	led_rgb->rc74xa = dmi_match(DMI_BOARD_NAME, "RC74XA");
+	led_rgb->hw_level = ALLY_RGB_HW_LEVEL_UNKNOWN;
+	ally_rgb_aura_defaults();
+
+	INIT_WORK(&led_rgb->work, ally_rgb_do_work);
+	spin_lock_init(&led_rgb->lock);
+
+	if (led_rgb->rc74xa) {
+		if (ally_rgb_set_bright_level(hdev, ALLY_RGB_HW_LEVEL_MAX) >= 0)
+			led_rgb->hw_level = ALLY_RGB_HW_LEVEL_MAX;
+		attr_group = &ally_rc74xa_rgb_attr_group;
+	} else {
+		ally_rgb_set_bright_base_max(hdev);
+		attr_group = &ally_rgb_attr_group;
+	}
 
 	ret = ally_rgb_register(hdev, led_rgb);
 	if (ret < 0) {
@@ -2024,19 +2593,12 @@ static struct ally_rgb_dev *ally_rgb_create(struct hid_device *hdev)
 		return ERR_PTR(ret);
 	}
 
-	led_rgb->hdev = hdev;
-	led_rgb->removed = false;
-
-	INIT_WORK(&led_rgb->work, ally_rgb_do_work);
 	led_rgb->output_worker_initialized = true;
-	spin_lock_init(&led_rgb->lock);
-
-	ally_rgb_set_bright_base_max(hdev);
 
 	/* The multicolor LED core owns led_cdev->groups, add ours separately */
-	ret = device_add_group(led_rgb->led_rgb_dev.led_cdev.dev, &ally_rgb_attr_group);
+	ret = device_add_group(led_rgb->led_rgb_dev.led_cdev.dev, attr_group);
 	if (ret) {
-		hid_err(hdev, "Failed to create sleep_animation attributes: %d\n", ret);
+		hid_err(hdev, "Failed to create RGB LED attributes: %d\n", ret);
 		goto skip_led_power;
 	}
 	led_rgb->attr_group_added = true;
@@ -2046,10 +2608,16 @@ static struct ally_rgb_dev *ally_rgb_create(struct hid_device *hdev)
 		hid_err(hdev, "Failed to set ring LED power states: %d\n", ret);
 
 skip_led_power:
-	/* Not marked as initialized unless ally_rgb_set() is called */
+	/* Not marked as initialized unless ally_rgb_set() or an Aura attr is written */
 	if (drvdata.led_rgb_data.initialized) {
 		msleep(1500);
+		spin_lock_irqsave(&led_rgb->lock, flags);
 		led_rgb->update_rgb = true;
+		if (led_rgb->rc74xa)
+			led_rgb->update_aura =
+				drvdata.led_rgb_data.effect != ALLY_RGB_EFFECT_MONOCOLOR ||
+				!drvdata.led_rgb_data.enabled;
+		spin_unlock_irqrestore(&led_rgb->lock, flags);
 		ally_rgb_schedule_work(led_rgb);
 	}
 
@@ -2075,7 +2643,9 @@ static void ally_rgb_remove(struct hid_device *hdev)
 	spin_unlock_irqrestore(&led_rgb->lock, flags);
 	cancel_work_sync(&led_rgb->work);
 	if (led_rgb->attr_group_added)
-		device_remove_group(led_rgb->led_rgb_dev.led_cdev.dev, &ally_rgb_attr_group);
+		device_remove_group(led_rgb->led_rgb_dev.led_cdev.dev,
+				    led_rgb->rc74xa ? &ally_rc74xa_rgb_attr_group :
+						      &ally_rgb_attr_group);
 	devm_led_classdev_multicolor_unregister(&hdev->dev, &led_rgb->led_rgb_dev);
 
 	hid_info(hdev, "Removed Ally RGB interface");
