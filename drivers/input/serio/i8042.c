@@ -137,6 +137,8 @@ static char i8042_kbd_firmware_id[128];
 static char i8042_aux_firmware_id[128];
 static struct fwnode_handle *i8042_kbd_fwnode;
 
+static bool i8042_grace_poll;
+
 #include "i8042.h"
 
 /*
@@ -565,8 +567,27 @@ static bool i8042_handle_data(int irq)
 
 	scoped_guard(spinlock_irqsave, &i8042_lock) {
 		str = i8042_read_status();
-		if (unlikely(~str & I8042_STR_OBF))
-			return false;
+		if (unlikely(~str & I8042_STR_OBF)) {
+			/*
+			 * The EC of some laptops raises IRQ1 a few microseconds
+			 * before placing the keyboard byte in the output buffer.
+			 * Giving up after a single status read strands that byte
+			 * and wedges the EC keyboard, so poll briefly instead,
+			 * like the Windows i8042 driver does.
+			 */
+			if (irq == I8042_KBD_IRQ && i8042_grace_poll) {
+				int tries = 10;
+
+				while (tries--) {
+					udelay(1);
+					str = i8042_read_status();
+					if (str & I8042_STR_OBF)
+						break;
+				}
+			}
+			if (~str & I8042_STR_OBF)
+				return false;
+		}
 
 		data = i8042_read_data();
 
