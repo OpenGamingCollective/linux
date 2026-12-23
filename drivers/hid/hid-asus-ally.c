@@ -2521,7 +2521,7 @@ static int ally_rgb_register(struct hid_device *hdev, struct ally_rgb_dev *led_r
 		led_rgb->led_rgb_dev.subled_info = mc_led_info;
 		led_rgb->led_rgb_dev.num_colors = ARRAY_SIZE(ally_rc74xa_rgb_subled_info);
 		led_cdev->color = LED_COLOR_ID_RGB;
-		led_cdev->name = "ally:rgb:joystick_rings";
+		led_cdev->name = "go:rgb:joystick_rings";
 	} else {
 		mc_led_info =
 			devm_kmalloc_array(&hdev->dev, 12, sizeof(*mc_led_info),
