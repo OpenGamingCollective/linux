@@ -575,7 +575,7 @@ static bool i8042_handle_data(int irq)
 			 * and wedges the EC keyboard, so poll briefly instead,
 			 * like the Windows i8042 driver does.
 			 */
-			if (irq && i8042_grace_poll) {
+			if (irq == I8042_KBD_IRQ && i8042_grace_poll) {
 				int tries = 10;
 
 				while (tries--) {
