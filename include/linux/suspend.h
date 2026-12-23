@@ -485,6 +485,8 @@ extern void unlock_system_sleep(unsigned int);
 
 extern bool pm_sleep_transition_in_progress(void);
 bool pm_hibernate_is_recovering(void);
+bool pm_async_is_enabled(void);
+void pm_async_set_enabled(bool enabled);
 
 #else /* !CONFIG_PM_SLEEP */
 
@@ -519,6 +521,8 @@ static inline void unlock_system_sleep(unsigned int flags) {}
 
 static inline bool pm_sleep_transition_in_progress(void) { return false; }
 static inline bool pm_hibernate_is_recovering(void) { return false; }
+static inline bool pm_async_is_enabled(void) { return false; }
+static inline void pm_async_set_enabled(bool enabled) {}
 
 #endif /* !CONFIG_PM_SLEEP */
 

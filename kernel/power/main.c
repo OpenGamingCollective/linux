@@ -182,6 +182,16 @@ int pm_notifier_call_chain(unsigned long val)
 /* If set, devices may be suspended and resumed asynchronously. */
 int pm_async_enabled = 1;
 
+bool pm_async_is_enabled(void)
+{
+	return pm_async_enabled != 0;
+}
+
+void pm_async_set_enabled(bool enabled)
+{
+	pm_async_enabled = enabled ? 1 : 0;
+}
+
 static int __init pm_async_setup(char *str)
 {
 	if (!strcmp(str, "off"))

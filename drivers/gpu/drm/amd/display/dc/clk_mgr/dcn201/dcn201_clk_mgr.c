@@ -79,6 +79,7 @@ static void dcn201_init_clocks(struct clk_mgr *clk_mgr)
 	clk_mgr->clks.prev_p_state_change_support = true;
 	clk_mgr->clks.max_supported_dppclk_khz = 1200000;
 	clk_mgr->clks.max_supported_dispclk_khz = 1200000;
+	TO_CLK_MGR_INTERNAL(clk_mgr)->dentist_kicked = false;
 }
 
 static void dcn201_update_clocks(struct clk_mgr *clk_mgr_base,
@@ -109,6 +110,16 @@ static void dcn201_update_clocks(struct clk_mgr *clk_mgr_base,
 		/* force_clock_mode 0x1:  force reset the clock even it is the
 		 * same clock as long as it is in Passive level.
 		 */
+
+		if (!clk_mgr->dentist_kicked &&
+		    clk_mgr_base->clks.dispclk_khz == 0 &&
+		    dc->config.dentist_kick_on_init) {
+			clk_mgr->dentist_kicked = true;
+			REG_WRITE(DENTIST_DISPCLK_CNTL,
+				  REG_READ(DENTIST_DISPCLK_CNTL));
+			REG_WAIT(DENTIST_DISPCLK_CNTL,
+				 DENTIST_DISPCLK_CHG_DONE, 1, 50, 2000);
+		}
 
 		dcn2_read_clocks_from_hw_dentist(clk_mgr_base);
 	}

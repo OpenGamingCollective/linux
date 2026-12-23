@@ -26,6 +26,21 @@
 #include "internal.h"
 #include "sleep.h"
 
+static bool bc250_quirk;
+#ifdef CONFIG_SUSPEND
+static bool bc250_gpe_wake_marked;
+#endif
+#ifdef CONFIG_ACPI_SLEEP
+static bool bc250_gpe_wake_armed;
+static bool bc250_pm_async_saved;
+static bool bc250_pm_async_overridden;
+#endif
+#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_X86) && defined(CONFIG_SUSPEND)
+static void bc250_set_s3_entered(bool entered);
+#elif defined(CONFIG_SUSPEND)
+static inline void bc250_set_s3_entered(bool entered) {}
+#endif
+
 /*
  * Some HW-full platforms do not have _S5, so they may need
  * to leverage efi power off for a shutdown.
@@ -80,6 +95,25 @@ static int acpi_sleep_prepare(u32 acpi_state)
 #endif
 	pr_info("Preparing to enter system sleep state S%d\n", acpi_state);
 	acpi_enable_wakeup_devices(acpi_state);
+#if defined(CONFIG_ACPI_SLEEP) && defined(CONFIG_SUSPEND)
+	if (bc250_gpe_wake_marked && acpi_state == ACPI_STATE_S3) {
+		acpi_event_status gpe_status = 0;
+		acpi_status status = acpi_get_gpe_status(NULL, 0x0b, &gpe_status);
+
+		if (ACPI_FAILURE(status)) {
+			pr_warn("bc250: failed to query GPE 0x0b status: %s\n",
+				acpi_format_exception(status));
+		} else if (!(gpe_status &
+			     (ACPI_EVENT_FLAG_HAS_HANDLER | ACPI_EVENT_FLAG_WAKE_ENABLED))) {
+			status = acpi_set_gpe_wake_mask(NULL, 0x0b, ACPI_GPE_ENABLE);
+			if (ACPI_FAILURE(status))
+				pr_warn("bc250: failed to enable GPE 0x0b wake mask: %s\n",
+					acpi_format_exception(status));
+			else
+				bc250_gpe_wake_armed = true;
+		}
+	}
+#endif
 	acpi_enter_sleep_state_prep(acpi_state);
 	return 0;
 }
@@ -477,6 +511,22 @@ static int acpi_pm_prepare(void)
 }
 
 /**
+ * acpi_bc250_disarm_gpe_wake - Clear the BC-250 GPE 0x0b wake mask if armed.
+ */
+static void acpi_bc250_disarm_gpe_wake(void)
+{
+	if (bc250_gpe_wake_armed) {
+		acpi_status status = acpi_set_gpe_wake_mask(NULL, 0x0b, ACPI_GPE_DISABLE);
+
+		if (ACPI_FAILURE(status))
+			pr_warn("bc250: failed to disable GPE 0x0b wake mask: %s\n",
+				acpi_format_exception(status));
+		else
+			bc250_gpe_wake_armed = false;
+	}
+}
+
+/**
  *	acpi_pm_finish - Instruct the platform to leave a sleep state.
  *
  *	This is called after we wake back up (or if entering the sleep state
@@ -494,6 +544,7 @@ static void acpi_pm_finish(void)
 		return;
 
 	pr_info("Waking up from system sleep state S%d\n", acpi_state);
+	acpi_bc250_disarm_gpe_wake();
 	acpi_disable_wakeup_devices(acpi_state);
 	acpi_leave_sleep_state(acpi_state);
 
@@ -528,6 +579,11 @@ static void acpi_pm_finish(void)
  */
 static void acpi_pm_start(u32 acpi_state)
 {
+	if (bc250_quirk && acpi_state == ACPI_STATE_S3 && !bc250_pm_async_overridden) {
+		bc250_pm_async_saved = pm_async_is_enabled();
+		pm_async_set_enabled(false);
+		bc250_pm_async_overridden = true;
+	}
 	acpi_target_sleep_state = acpi_state;
 	acpi_sleep_tts_switch(acpi_target_sleep_state);
 	acpi_scan_lock_acquire();
@@ -538,6 +594,11 @@ static void acpi_pm_start(u32 acpi_state)
  */
 static void acpi_pm_end(void)
 {
+	if (bc250_pm_async_overridden) {
+		pm_async_set_enabled(bc250_pm_async_saved);
+		bc250_pm_async_overridden = false;
+	}
+	acpi_bc250_disarm_gpe_wake();
 	acpi_turn_off_unused_power_resources();
 	acpi_scan_lock_release();
 	/*
@@ -611,9 +672,13 @@ static int acpi_suspend_enter(suspend_state_t pm_state)
 	case ACPI_STATE_S3:
 		if (!acpi_suspend_lowlevel)
 			return -ENOSYS;
+		if (bc250_quirk)
+			bc250_set_s3_entered(true);
 		error = acpi_suspend_lowlevel();
-		if (error)
+		if (error) {
+			acpi_bc250_s3_aborted();
 			return error;
+		}
 		pr_info("Low-level resume complete\n");
 		pm_set_resume_via_firmware();
 		break;
@@ -909,6 +974,154 @@ static void  acpi_restore_bm_rld(void *data)
 	acpi_write_bit_register(ACPI_BITREG_BUS_MASTER_RLD, saved_bm_rld);
 }
 
+#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_X86) && defined(CONFIG_SUSPEND)
+#define BC250_PM_INDEX_PORT	0xcd6
+#define BC250_PM_DATA_PORT	0xcd7
+#define BC250_INTR_INDEX_PORT	0xc00
+#define BC250_INTR_DATA_PORT	0xc01
+#define BC250_INTR_APIC_BANK	0x80
+#define BC250_FCH_SMI_B0	0xfed802b0UL
+#define BC250_PM_BE		0xbe
+
+static const u8 bc250_pm_regs[] = {
+	0x00, 0x04, 0x06, 0x0b, 0x50, 0x7f, 0xa1, 0xed, 0xee, 0xf0,
+};
+
+/*
+ * Live populated FCH PCI_INTR (0xc00/0xc01) indices on ASRock AMD BC-250
+ * (P3.00). Each index has a PIC entry (0x00..0x7f) and an IOAPIC entry
+ * (0x80 | idx). Indices 0x08..0x09 hold 8-bit misc control; all other
+ * entries hold a 5-bit IRQ number in bits [4:0] with [7:5] reserved.
+ */
+static const u8 bc250_intr_indices[] = {
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+	0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+	0x20, 0x21, 0x22, 0x23, 0x24, 0x25,
+	0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36,
+	0x40, 0x41,
+	0x50, 0x51, 0x52, 0x53,
+};
+
+static void __iomem *bc250_smi_b0;
+static u8 bc250_smi_b0_saved;
+static u8 bc250_pm_be_saved;
+static u8 bc250_intr_pic_saved[ARRAY_SIZE(bc250_intr_indices)];
+static u8 bc250_intr_apic_saved[ARRAY_SIZE(bc250_intr_indices)];
+static u8 bc250_pm_regs_saved[ARRAY_SIZE(bc250_pm_regs)];
+static bool bc250_s3_entered;
+static bool bc250_intr_valid;
+
+static void bc250_set_s3_entered(bool entered)
+{
+	bc250_s3_entered = entered;
+}
+
+void acpi_bc250_s3_aborted(void)
+{
+	if (bc250_quirk)
+		bc250_s3_entered = false;
+}
+
+static u8 bc250_pm_read(u8 reg)
+{
+	outb(reg, BC250_PM_INDEX_PORT);
+	return inb(BC250_PM_DATA_PORT);
+}
+
+static void bc250_pm_write(u8 reg, u8 val)
+{
+	outb(reg, BC250_PM_INDEX_PORT);
+	outb(val, BC250_PM_DATA_PORT);
+}
+
+static u8 bc250_intr_read(u8 idx)
+{
+	outb(idx, BC250_INTR_INDEX_PORT);
+	return inb(BC250_INTR_DATA_PORT);
+}
+
+static void bc250_intr_write(u8 idx, u8 val)
+{
+	outb(idx, BC250_INTR_INDEX_PORT);
+	outb(val, BC250_INTR_DATA_PORT);
+}
+
+static u8 bc250_intr_mask(u8 idx)
+{
+	if (idx == 0x08 || idx == 0x09)
+		return 0xff;
+	return 0x1f;
+}
+
+static void bc250_intr_restore(u8 idx, u8 saved)
+{
+	u8 mask = bc250_intr_mask(idx & ~BC250_INTR_APIC_BANK);
+	u8 cur = bc250_intr_read(idx);
+
+	if ((cur & mask) != (saved & mask))
+		bc250_intr_write(idx, (cur & ~mask) | (saved & mask));
+}
+
+static int bc250_syscore_suspend(void *data)
+{
+	unsigned int i;
+
+	if (!bc250_quirk || acpi_target_sleep_state != ACPI_STATE_S3)
+		return 0;
+	if (!bc250_smi_b0) {
+		pr_err("bc250: 0xfed802b0 ioremap unavailable; refusing S3\n");
+		return -ENOMEM;
+	}
+	bc250_smi_b0_saved = readb(bc250_smi_b0);
+	bc250_pm_be_saved = bc250_pm_read(BC250_PM_BE);
+	for (i = 0; i < ARRAY_SIZE(bc250_intr_indices); i++) {
+		u8 idx = bc250_intr_indices[i];
+
+		bc250_intr_pic_saved[i] = bc250_intr_read(idx);
+		bc250_intr_apic_saved[i] = bc250_intr_read(idx | BC250_INTR_APIC_BANK);
+	}
+	for (i = 0; i < ARRAY_SIZE(bc250_pm_regs); i++)
+		bc250_pm_regs_saved[i] = bc250_pm_read(bc250_pm_regs[i]);
+	bc250_intr_valid = true;
+	return 0;
+}
+
+static void bc250_syscore_resume(void *data)
+{
+	unsigned int i;
+
+	if (!bc250_quirk || !bc250_s3_entered)
+		return;
+	bc250_s3_entered = false;
+	if (bc250_intr_valid) {
+		for (i = 0; i < ARRAY_SIZE(bc250_pm_regs); i++) {
+			u8 reg = bc250_pm_regs[i];
+			u8 saved = bc250_pm_regs_saved[i];
+
+			if (bc250_pm_read(reg) != saved)
+				bc250_pm_write(reg, saved);
+		}
+	}
+	if (bc250_smi_b0) {
+		if (bc250_pm_read(BC250_PM_BE) != bc250_pm_be_saved)
+			bc250_pm_write(BC250_PM_BE, bc250_pm_be_saved);
+		if (readb(bc250_smi_b0) != bc250_smi_b0_saved) {
+			writeb(bc250_smi_b0_saved, bc250_smi_b0);
+			(void)readb(bc250_smi_b0);
+		}
+	}
+	if (bc250_intr_valid) {
+		for (i = 0; i < ARRAY_SIZE(bc250_intr_indices); i++) {
+			u8 idx = bc250_intr_indices[i];
+
+			bc250_intr_restore(idx, bc250_intr_pic_saved[i]);
+			bc250_intr_restore(idx | BC250_INTR_APIC_BANK,
+					   bc250_intr_apic_saved[i]);
+		}
+	}
+}
+#endif /* CONFIG_PM_SLEEP && CONFIG_X86 && CONFIG_SUSPEND */
+
 static const struct syscore_ops acpi_sleep_syscore_ops = {
 	.suspend = acpi_save_bm_rld,
 	.resume = acpi_restore_bm_rld,
@@ -918,8 +1131,27 @@ static struct syscore acpi_sleep_syscore = {
 	.ops = &acpi_sleep_syscore_ops,
 };
 
+#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_X86) && defined(CONFIG_SUSPEND)
+static const struct syscore_ops bc250_syscore_ops = {
+	.suspend = bc250_syscore_suspend,
+	.resume = bc250_syscore_resume,
+};
+
+static struct syscore bc250_syscore = {
+	.ops = &bc250_syscore_ops,
+};
+#endif
+
 static void acpi_sleep_syscore_init(void)
 {
+#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_X86) && defined(CONFIG_SUSPEND)
+	if (bc250_quirk && acpi_sleep_state_supported(ACPI_STATE_S3)) {
+		bc250_smi_b0 = ioremap(BC250_FCH_SMI_B0, 1);
+		if (!bc250_smi_b0)
+			pr_err("bc250: failed to map 0x%lx\n", BC250_FCH_SMI_B0);
+		register_syscore(&bc250_syscore);
+	}
+#endif
 	register_syscore(&acpi_sleep_syscore);
 }
 #else
@@ -1107,11 +1339,32 @@ int __init acpi_sleep_init(void)
 	int i;
 
 	acpi_sleep_dmi_check();
+	if (dmi_match(DMI_BOARD_VENDOR, "ASRock") &&
+	    dmi_match(DMI_BOARD_NAME, "AMD BC-250"))
+		bc250_quirk = true;
 
 	sleep_states[ACPI_STATE_S0] = 1;
 
 	acpi_sleep_syscore_init();
 	acpi_sleep_suspend_setup();
+#ifdef CONFIG_SUSPEND
+	if (bc250_quirk && sleep_states[ACPI_STATE_S3]) {
+		acpi_event_status gpe_status = 0;
+		acpi_status status = acpi_get_gpe_status(NULL, 0x0b, &gpe_status);
+
+		if (ACPI_FAILURE(status)) {
+			pr_warn("bc250: failed to query GPE 0x0b status: %s\n",
+				acpi_format_exception(status));
+		} else if (!(gpe_status & ACPI_EVENT_FLAG_HAS_HANDLER)) {
+			status = acpi_mark_gpe_for_wake(NULL, 0x0b);
+			if (ACPI_FAILURE(status))
+				pr_warn("bc250: failed to mark GPE 0x0b for wake: %s\n",
+					acpi_format_exception(status));
+			else
+				bc250_gpe_wake_marked = true;
+		}
+	}
+#endif
 	acpi_sleep_hibernate_setup();
 
 	if (acpi_sleep_state_supported(ACPI_STATE_S5)) {

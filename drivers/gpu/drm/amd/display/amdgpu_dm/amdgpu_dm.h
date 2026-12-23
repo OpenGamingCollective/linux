@@ -690,6 +690,13 @@ struct amdgpu_display_manager {
 	bool edp0_on_dp1_quirk;
 
 	/**
+	 * @dentist_kick_on_init_quirk:
+	 *
+	 * quirk for platforms needing DENTIST_DISPCLK_CNTL rewrite after init/resume.
+	 */
+	bool dentist_kick_on_init_quirk;
+
+	/**
 	 * @dpia_aux_lock:
 	 *
 	 * Guards access to DPIA AUX
