@@ -31,6 +31,8 @@ enum xpad_cmd {
 	xpad_cmd_set_turbo = 0x0F,
 	xpad_cmd_set_response_curve = 0x13,
 	xpad_cmd_set_adz = 0x18,
+	xpad_cmd_get_caps = 0x1B,
+	xpad_cmd_set_xbox_led_brightness = 0x20,
 };
 
 /* the xpad_cmd determines which feature is set or queried */
@@ -44,6 +46,8 @@ enum xpad_cmd_len {
 	xpad_cmd_len_turbo = 0x20,
 	xpad_cmd_len_response_curve = 0x09,
 	xpad_cmd_len_adz = 0x02,
+	xpad_cmd_len_get_caps = 0x03,
+	xpad_cmd_len_xbox_led_brightness = 0x01,
 };
 
 /* Values correspond to the actual HID byte value required */
