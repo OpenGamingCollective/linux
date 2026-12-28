@@ -23,6 +23,8 @@
  *
  */
 
+#include <drm/display/drm_dp.h>
+
 #include "mod_info_packet.h"
 #include "core_types.h"
 #include "dc_types.h"
@@ -133,6 +135,25 @@ enum ColorimetryYCCDP {
 	ColorimetryYCC_DP_ITU2020YCC    = 6,
 	ColorimetryYCC_DP_ITU2020YCbCr  = 7,
 };
+
+static enum dp_content_type vsc_content_type(const struct dc_stream_state *stream)
+{
+	if (stream->signal != SIGNAL_TYPE_DISPLAY_PORT)
+		return DP_CONTENT_TYPE_NOT_DEFINED;
+
+	switch (stream->content_type) {
+	case DISPLAY_CONTENT_TYPE_GRAPHICS:
+		return DP_CONTENT_TYPE_GRAPHICS;
+	case DISPLAY_CONTENT_TYPE_PHOTO:
+		return DP_CONTENT_TYPE_PHOTO;
+	case DISPLAY_CONTENT_TYPE_CINEMA:
+		return DP_CONTENT_TYPE_VIDEO;
+	case DISPLAY_CONTENT_TYPE_GAME:
+		return DP_CONTENT_TYPE_GAME;
+	default:
+		return DP_CONTENT_TYPE_NOT_DEFINED;
+	}
+}
 
 /* Helper function to set VSC packet colorimetry data */
 void set_vsc_packet_colorimetry_data(
@@ -281,14 +302,8 @@ void set_vsc_packet_colorimetry_data(
 		info_packet->sb[17] |= 0x80; /* DB17 bit 7 set to 1 for CEA timing. */
 	}
 
-	/* Content Type (Bits 2:0)
-	 *  0 = Not defined.
-	 *  1 = Graphics.
-	 *  2 = Photo.
-	 *  3 = Video.
-	 *  4 = Game.
-	 */
-	info_packet->sb[18] = 0;
+	/* DB18 bits 2:0 contain the DP content type. */
+	info_packet->sb[18] = vsc_content_type(stream);
 }
 
 static void set_field_with_mask(unsigned char *dest, unsigned int mask, unsigned int value)
