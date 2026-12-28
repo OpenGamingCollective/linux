@@ -374,7 +374,8 @@ static const char *acpi_sleep_dsm_state_to_str(unsigned int state)
 	return "unknown";
 }
 
-static void acpi_sleep_run_lps0_dsm(unsigned int func, unsigned int func_mask, guid_t dsm_guid)
+static void acpi_sleep_run_lps0_dsm(unsigned int func, unsigned int func_mask,
+				    guid_t dsm_guid, int rev)
 {
 	union acpi_object *out_obj;
 
@@ -382,7 +383,7 @@ static void acpi_sleep_run_lps0_dsm(unsigned int func, unsigned int func_mask, g
 		return;
 
 	out_obj = acpi_evaluate_dsm(lps0_device_handle, &dsm_guid,
-					rev_id, func, NULL);
+					rev, func, NULL);
 	ACPI_FREE(out_obj);
 
 	lps0_dsm_state = func;
@@ -550,28 +551,28 @@ static int acpi_s2idle_prepare_late_lps0(void)
 		acpi_sleep_run_lps0_dsm(acpi_s2idle_vendor_amd() ?
 					ACPI_LPS0_SCREEN_OFF_AMD :
 					ACPI_LPS0_SCREEN_OFF,
-					lps0_dsm_func_mask, lps0_dsm_guid);
+					lps0_dsm_func_mask, lps0_dsm_guid, rev_id);
 
 	if (lps0_dsm_func_mask_microsoft > 0)
 		acpi_sleep_run_lps0_dsm(ACPI_LPS0_SCREEN_OFF,
-				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft);
+				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft, 0);
 
 	/* LPS0 entry */
 	if (lps0_dsm_func_mask > 0 && acpi_s2idle_vendor_amd())
 		acpi_sleep_run_lps0_dsm(ACPI_LPS0_ENTRY_AMD,
-					lps0_dsm_func_mask, lps0_dsm_guid);
+					lps0_dsm_func_mask, lps0_dsm_guid, rev_id);
 
 	if (lps0_dsm_func_mask_microsoft > 0) {
 		/* Modern Standby entry */
 		acpi_sleep_run_lps0_dsm(ACPI_LPS0_MS_ENTRY,
-				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft);
+				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft, 0);
 		acpi_sleep_run_lps0_dsm(ACPI_LPS0_ENTRY,
-				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft);
+				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft, 0);
 	}
 
 	if (lps0_dsm_func_mask > 0 && !acpi_s2idle_vendor_amd())
 		acpi_sleep_run_lps0_dsm(ACPI_LPS0_ENTRY,
-					lps0_dsm_func_mask, lps0_dsm_guid);
+					lps0_dsm_func_mask, lps0_dsm_guid, rev_id);
 
 	list_for_each_entry(handler, &lps0_s2idle_devops_head, list_node) {
 		if (handler->prepare)
@@ -610,28 +611,28 @@ static void acpi_s2idle_restore_early_lps0(void)
 		acpi_sleep_run_lps0_dsm(acpi_s2idle_vendor_amd() ?
 					ACPI_LPS0_EXIT_AMD :
 					ACPI_LPS0_EXIT,
-					lps0_dsm_func_mask, lps0_dsm_guid);
+					lps0_dsm_func_mask, lps0_dsm_guid, rev_id);
 
 	if (lps0_dsm_func_mask_microsoft > 0) {
 		acpi_sleep_run_lps0_dsm(ACPI_LPS0_EXIT,
-				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft);
+				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft, 0);
 		/* Intent to turn on display */
 		acpi_sleep_run_lps0_dsm(ACPI_MS_TURN_ON_DISPLAY,
-				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft);
+				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft, 0);
 		/* Modern Standby exit */
 		acpi_sleep_run_lps0_dsm(ACPI_LPS0_MS_EXIT,
-				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft);
+				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft, 0);
 	}
 
 	/* Screen on */
 	if (lps0_dsm_func_mask_microsoft > 0)
 		acpi_sleep_run_lps0_dsm(ACPI_LPS0_SCREEN_ON,
-				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft);
+				lps0_dsm_func_mask_microsoft, lps0_dsm_guid_microsoft, 0);
 	if (lps0_dsm_func_mask > 0)
 		acpi_sleep_run_lps0_dsm(acpi_s2idle_vendor_amd() ?
 					ACPI_LPS0_SCREEN_ON_AMD :
 					ACPI_LPS0_SCREEN_ON,
-					lps0_dsm_func_mask, lps0_dsm_guid);
+					lps0_dsm_func_mask, lps0_dsm_guid, rev_id);
 }
 
 static const struct platform_s2idle_ops acpi_s2idle_ops_lps0 = {
